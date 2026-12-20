@@ -1,9 +1,22 @@
-# FreeUnit Rust SDK and CLI (ex NGINX Unit)
+# unitctl: FreeUnit control API client (ex NGINX Unit)
 
 This project provides a Rust SDK interface to the
 [FreeUnit](https://github.com/freeunitorg/freeunit)
 control API
 and a CLI (`unitctl`) that exposes the functionality provided by the SDK.
+
+Released binaries for Linux and macOS are on the
+[releases page](https://github.com/freeunitorg/unitctl/releases).
+
+## History
+
+unitctl lived in `tools/unitctl` of
+[freeunitorg/freeunit](https://github.com/freeunitorg/freeunit) until FreeUnit
+1.38.  This repository carries that history: `git log` starts with
+"tools: Add unitctl CLI" (April 2024), and every commit taken from FreeUnit
+names its original in a `FreeUnit-commit:` trailer.  Releases up to 1.37.3
+were published in the FreeUnit repository with `unitctl/X.Y.Z` tags; here
+they are tagged `vX.Y.Z`.
 
 ## Installation and Use
 In order to build and use `unitctl` one needs a working installation of

@@ -108,7 +108,7 @@ $(GZ_PACKAGE_TARGETS): $(TARGETS) target/man/$(PACKAGE_NAME).1.gz target/dist
 		tar -cz -f $${PACKAGE} \
 			-C $(CURDIR)/target/man $(PACKAGE_NAME).1.gz \
 			-C $(CURDIR)/target/$${TARGET}/release $(PACKAGE_NAME) \
-			-C $(CURDIR) LICENSE.txt
+			-C $(CURDIR) LICENSE
 		ln -f "$${PACKAGE}" "$(CURDIR)/target/dist/"
 	fi
 

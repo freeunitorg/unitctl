@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+
+  # One workspace: the root covers unitctl and unit-client-rs.
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    # Every version update belongs to a group, and a group is one pull
+    # request, so at most two version-update pull requests are open.
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+      # Major updates, including a 0.x minor, which cargo rates as major.
+      major:
+        update-types:
+          - "major"
