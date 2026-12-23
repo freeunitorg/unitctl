@@ -6,6 +6,13 @@ use clap::{Args, Error as ClapError, Parser, Subcommand};
 use std::path::PathBuf;
 use unit_client_rs::control_socket_address::ControlSocket;
 
+/// The image "instances new" deploys when none is named: the smallest
+/// FreeUnit image, which has unitd and no language module.  The FreeUnit
+/// release workflow publishes "latest-<variant>" for every variant, on
+/// GHCR and on Docker Hub.  It is not tied to the version of unitctl,
+/// which has its own releases.
+pub(crate) const DEFAULT_IMAGE: &str = "ghcr.io/freeunitorg/freeunit:latest-minimal";
+
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about)]
 pub(crate) struct UnitCtl {
@@ -167,10 +174,7 @@ pub enum InstanceCommands {
         #[arg(help = "Mount application directory as read only", short = 'r', long = "read-only")]
         application_read_only: bool,
 
-        #[arg(
-            help = "Unitd Image to deploy",
-            default_value = env!("CARGO_PKG_VERSION"),
-        )]
+        #[arg(help = "Unitd image to deploy", default_value = DEFAULT_IMAGE)]
         image: String,
     },
 }
@@ -219,4 +223,36 @@ fn parse_http_method(s: &str) -> Result<String, ClapError> {
 fn parse_u8(s: &str) -> Result<u8, ClapError> {
     s.parse::<u8>()
         .map_err(|e| ClapError::raw(ValueValidation, format!("Invalid number: {}", e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The default was the version of unitctl, "1.37.3", which names no
+    /// image: Docker read it as the repository "1.37.3" on Docker Hub.
+    #[test]
+    fn instances_new_deploys_the_minimal_freeunit_image_by_default() {
+        let cli = UnitCtl::try_parse_from(["unitctl", "instances", "new", "/tmp/unit", "/srv/app"]).unwrap();
+        match cli.command {
+            Commands::Instances(InstanceArgs {
+                command: Some(InstanceCommands::New { image, .. }),
+                ..
+            }) => assert_eq!(image, "ghcr.io/freeunitorg/freeunit:latest-minimal"),
+            other => panic!("parsed as {:?}", other),
+        }
+    }
+
+    #[test]
+    fn instances_new_takes_the_image_given() {
+        let cli =
+            UnitCtl::try_parse_from(["unitctl", "instances", "new", "/tmp/unit", "/srv/app", "my/unit:wasm"]).unwrap();
+        match cli.command {
+            Commands::Instances(InstanceArgs {
+                command: Some(InstanceCommands::New { image, .. }),
+                ..
+            }) => assert_eq!(image, "my/unit:wasm"),
+            other => panic!("parsed as {:?}", other),
+        }
+    }
 }

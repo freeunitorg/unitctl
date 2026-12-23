@@ -110,23 +110,25 @@ unitd instance [pid: 79489, version: 1.32.0]:
 ```
 
 ### Start a new Unit process via docker
-Unitctl can launch new containers of Unit.
-These can be official Unit images or custom Unit images.
+Unitctl can launch new containers of FreeUnit.
+These can be the FreeUnit images (`ghcr.io/freeunitorg/freeunit`, also on
+Docker Hub as `freeunitorg/freeunit`) or custom images.
 Any container that calls `unitd` in a CMD declaration will suffice.
 
 The new containers will then be shown in a call to
 `unitctl instances`
 
 ```
-$ unitctl instances new /tmp/2 $(pwd) 'unit:wasm'
-Pulling and starting a container from unit:wasm
+$ unitctl instances new /tmp/2 $(pwd) 'ghcr.io/freeunitorg/freeunit:latest-wasm'
+Pulling and starting a container from ghcr.io/freeunitorg/freeunit:latest-wasm
 Will mount /tmp/2 to /var/run for socket access
-Will mount /home/user/repositories/nginx/unit/tools/unitctl to /www for application access
+Will mount /home/user/src/app to /www for application access
 Note: Container will be on host network
 
 ```
 
-To the subcommand `unitctl instances new` the user must provide three arguments:
+The subcommand `unitctl instances new` takes two arguments and an optional
+image:
 1. **A means of showing the control API:**
    There are two possibilities for this argument.
    A filepath on which to open a unix socket,
@@ -143,8 +145,11 @@ To the subcommand `unitctl instances new` the user must provide three arguments:
    this to `/www/`. This will allow the user to configure their
    Unit container to expose an application stored on the host.
 3. **An image tag:**
-   In the example, `unit:wasm` is used. This will be the image that unitctl
-   will deploy. Custom repos and images can be deployed in this manner.
+   In the example, `ghcr.io/freeunitorg/freeunit:latest-wasm` is used. This
+   will be the image that unitctl will deploy. Custom repos and images can
+   be deployed in this manner. Without this argument unitctl deploys
+   `ghcr.io/freeunitorg/freeunit:latest-minimal`, which has unitd and no
+   language module.
 
 In addition to the above arguments, the user may add the `-r` flag. This flag will
 set the Docker volume mount for the application directory to be read only. Do note

@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--wait` no longer waits forever for a controller that accepts the
   connection and does not answer. An attempt gives up when the controller
   stays silent for the `--wait-timeout-seconds` value, at least 1 second.
+- `instances new` without an image deploys
+  `ghcr.io/freeunitorg/freeunit:latest-minimal`. The default was the version
+  of unitctl, such as `1.37.3`, which names no image.
 
 ## [1.37.3] - 2026-11-27
 
