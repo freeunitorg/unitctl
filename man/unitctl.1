@@ -71,6 +71,12 @@ Serve a page that draws the status of unitd, live, by default on
 when there is one, and answers only to an IP address, \fBlocalhost\fR and
 the names given with \fB\-\-allow\-host\fR.
 .TP
+.BR mcp " [\fB\-\-allow\-changes\fR]"
+Serve the Model Context Protocol on stdin and stdout, for agents.  The tools
+read the instances, the status and the configuration; with
+\fB\-\-allow\-changes\fR they can also set or delete a part of the
+configuration and restart an application.
+.TP
 .BR execute " \fB\-m\fR \fIMETHOD\fR \fB\-p\fR \fIPATH\fR [\fB\-f\fR \fIFILE\fR]"
 Send any request to the control API.
 .SH ENVIRONMENT

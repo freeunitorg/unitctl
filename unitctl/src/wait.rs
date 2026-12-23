@@ -169,7 +169,7 @@ fn discover(socket_use: SocketUse) -> Result<ControlSocket, TryError> {
 
 /// Picks the socket of one unitd for `socket_use` from its control socket
 /// and its status socket, either of which can be missing.
-fn choose_socket(
+pub(crate) fn choose_socket(
     control: Option<String>,
     status: Option<String>,
     socket_use: SocketUse,

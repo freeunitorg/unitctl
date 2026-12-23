@@ -73,6 +73,7 @@ Commands:
   listeners  List active listeners
   apps       List all configured Unit applications
   web        Serve a page that draws the status of unitd
+  mcp        Serve the Model Context Protocol on stdio, for agents
   export     Export the current configuration of Unit
   help       Print this message or the help of the given subcommand(s)
 
@@ -270,6 +271,37 @@ It is part of the unitctl binary: no Docker, no Node, no files to install.
 - It listens on `127.0.0.1:7080` (`-l` to change it) and answers only to an IP
   address, `localhost` and the names given with `--allow-host`, so a web page
   of another site cannot reach it by DNS rebinding.
+
+### Give agents access through MCP
+`unitctl mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server on stdin and stdout. An MCP client, such as an AI coding agent, starts
+it and can then read the state of unitd:
+
+| Tool | What it does |
+|---|---|
+| `unitd_instances` | the running unitd: pid, version, owner, sockets, flags |
+| `unitd_status` | `GET /status`, from the status socket when unitd has one |
+| `unitd_config` | the configuration, or the part at `path` |
+
+With `--allow-changes`, and only then, three more tools are offered:
+`unitd_config_set` (PUT a value at `path`), `unitd_config_delete` and
+`unitd_app_restart`. unitd checks every change and refuses one that leaves the
+configuration invalid. Each change is logged on stderr.
+
+```
+$ claude mcp add unitctl -- unitctl mcp
+```
+
+or, in the JSON configuration of other clients:
+
+```json
+{ "mcpServers": { "unitctl": { "command": "unitctl", "args": ["mcp"] } } }
+```
+
+Each call finds unitd anew; when several run, the tools take the `pid` of one,
+and `-s` before `mcp` pins one socket. It speaks MCP 2026-07-28, where every
+request names its protocol version, and 2025-11-25 and earlier, which open
+with `initialize`. [docs/mcp.md](docs/mcp.md) explains the choices.
 
 ### Send arbitrary configuration payloads to Unit
 Unitctl can accept custom request payloads and query given API endpoints with them.

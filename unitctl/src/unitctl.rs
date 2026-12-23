@@ -145,6 +145,14 @@ pub(crate) enum Commands {
             address, localhost and the names given with --allow-host."
     )]
     Web(WebArgs),
+    #[command(
+        about = "Serve the Model Context Protocol on stdio, for agents",
+        long_about = "Serve the Model Context Protocol on stdin and stdout, so that an agent can read \
+            the state of unitd: the running instances, their status and their configuration.\n\n\
+            The tools only read, unless --allow-changes is given. Add it to an MCP client as a \
+            stdio server with the command \"unitctl mcp\"."
+    )]
+    Mcp(McpArgs),
     #[command(about = "Export the current configuration of Unit")]
     Export {
         #[arg(required = true, short = 'f', help = "tarball filename to save configuration to")]
@@ -213,6 +221,15 @@ pub struct WebArgs {
         help = "Another host name the page may be opened by, such as the name of a proxy in front of it. Can be given more than once"
     )]
     pub allow_hosts: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    #[arg(
+        long = "allow-changes",
+        help = "Also offer the tools that change unitd: set or delete a part of the configuration, restart an application"
+    )]
+    pub allow_changes: bool,
 }
 
 #[derive(Debug, Args)]

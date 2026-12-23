@@ -64,13 +64,13 @@ const COMMON_HEADERS: &str = "Connection: close\r\n\
 pub fn cmd(cli: &UnitCtl, args: &WebArgs) -> Result<(), UnitctlError> {
     let mut sockets = wait::wait_for_status_sockets(cli)?;
     if sockets.len() != 1 {
-        return Err(UnitctlError::WebError {
+        return Err(UnitctlError::ServeError {
             message: "unitctl web shows one unitd: give -s once".to_string(),
         });
     }
     let socket = sockets.remove(0);
 
-    let listener = TcpListener::bind(args.listen).map_err(|error| UnitctlError::WebError {
+    let listener = TcpListener::bind(args.listen).map_err(|error| UnitctlError::ServeError {
         message: format!("cannot listen on {}: {}", args.listen, error),
     })?;
     let address = listener
@@ -555,6 +555,7 @@ pub(crate) fn parse_listen_address(value: &str) -> Result<SocketAddr, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake_unitd;
     use std::io::BufRead;
 
     #[test]
@@ -610,49 +611,6 @@ mod tests {
         assert!(parse_listen_address("7080").is_err());
     }
 
-    /// A unitd that answers GET /status and GET /metrics and records every
-    /// request line it gets.
-    fn fake_unitd() -> (ControlSocket, Arc<Mutex<Vec<String>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let log = Arc::clone(&seen);
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut reader = io::BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                loop {
-                    let mut header = String::new();
-                    if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
-                        break;
-                    }
-                }
-                log.lock().unwrap().push(line.trim().to_string());
-                let (status, body) = match line.split(' ').nth(1) {
-                    Some("/status") => (
-                        "200 OK",
-                        "{\n  \"connections\": {\"accepted\": 1, \"active\": 1, \"idle\": 0, \"closed\": 0},\n  \"requests\": {\"total\": 1},\n  \"applications\": {}\n}",
-                    ),
-                    Some("/metrics") => ("200 OK", "unit_requests_total 1\n"),
-                    _ => ("404 Not Found", "{\"error\": \"Value doesn't exist.\"}"),
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    status,
-                    body.len(),
-                    body
-                );
-            }
-        });
-        (
-            ControlSocket::try_from(format!("http://{}", address).as_str()).unwrap(),
-            seen,
-        )
-    }
-
     fn start_web(socket: ControlSocket) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -672,7 +630,7 @@ mod tests {
 
     #[test]
     fn it_serves_its_page_and_passes_on_status_only() {
-        let (socket, seen) = fake_unitd();
+        let (socket, seen) = fake_unitd::start();
         let address = start_web(socket);
         let get = |path: &str, extra: &str| {
             send(
@@ -702,12 +660,12 @@ mod tests {
         ] {
             assert!(get(path, "").starts_with("HTTP/1.1 404 "), "{}", path);
         }
-        assert_eq!(*seen.lock().unwrap(), ["GET /status HTTP/1.1", "GET /metrics HTTP/1.1"]);
+        assert_eq!(fake_unitd::requests(&seen), ["GET /status", "GET /metrics"]);
     }
 
     #[test]
     fn it_refuses_what_it_does_not_serve() {
-        let (socket, seen) = fake_unitd();
+        let (socket, seen) = fake_unitd::start();
         let address = start_web(socket);
 
         let put = send(
@@ -738,7 +696,7 @@ mod tests {
             head
         );
 
-        assert!(seen.lock().unwrap().is_empty());
+        assert!(fake_unitd::requests(&seen).is_empty());
     }
 
     #[test]
@@ -772,7 +730,7 @@ mod tests {
 
     #[test]
     fn pages_share_one_request_per_interval() {
-        let (socket, seen) = fake_unitd();
+        let (socket, seen) = fake_unitd::start();
         let address = start_web(socket);
 
         let one = thread::spawn(move || read_events(address, 3));
@@ -793,7 +751,7 @@ mod tests {
 
         // Three events for one page and two for the other, at one a second,
         // took three requests or so, not five.
-        let requests = seen.lock().unwrap().len();
+        let requests = fake_unitd::requests(&seen).len();
         assert!((3..=4).contains(&requests), "{} requests", requests);
     }
 

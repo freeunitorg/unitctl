@@ -71,6 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   /metrics`), through the status socket when unitd has one, with one request
   per interval however many pages are open. It runs on plain threads, with no
   async runtime, and checks the Host header against DNS rebinding.
+- `unitctl mcp` is a Model Context Protocol server on stdio for agents. Its
+  tools read by default (`unitd_instances`, `unitd_status`, `unitd_config`);
+  with `--allow-changes` it also offers `unitd_config_set`,
+  `unitd_config_delete` and `unitd_app_restart`. It speaks MCP 2026-07-28 and
+  the `initialize`-based revisions up to 2025-11-25. See docs/mcp.md.
 
 ### Removed
 - From the unit-client-rs API, as nothing used them: the `UnitStatus*`
