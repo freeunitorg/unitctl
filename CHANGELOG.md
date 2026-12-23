@@ -117,6 +117,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reason; "HTTP error" and "IO error" now name their cause.
 - `execute` shows a control character of a JS module as `?` when stdout is
   a terminal, so a module cannot move the cursor or retitle the window.
+- `instances new` with an image named without a tag pulls its `latest` tag,
+  as `docker pull` does. It asked Docker for every tag of the repository.
+- `instances new` with an application path that is missing or not a
+  directory says so. It said "All imports failed". It names `/var/run` as
+  the mount of the socket directory; it said `/var/www`.
 - `export` no longer panics when the file cannot be created, or when the
   reader of `export -f -` closes the pipe early (that one is not an error).
 - A file name with a space or a slash in `import` is percent-encoded in the

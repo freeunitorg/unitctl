@@ -34,6 +34,7 @@ custom_error! {pub UnitctlError
     DeserializationError { message: String } = "Deserialization error: {message}",
     IoError { source: IoError } = "IO error: {source}",
     PathNotFound { path: String } = "Path not found: {path}",
+    NotADirectory { path: String } = "Not a directory: {path}",
     UnknownInputFileType { path: String } = "Unknown input type for file: {path}",
     NoFilesImported = "All imports failed",
     SomeImportsFailed { failed: usize, total: usize } = "{failed} of {total} imports failed",

@@ -186,11 +186,24 @@ impl Docker {
     fn create_image(&self, image: &str) -> Result<(), String> {
         let response = self.request(
             "POST",
-            &format!("/images/create?fromImage={}", encode_path_segment(image)),
+            &format!("/images/create?fromImage={}", encode_path_segment(&with_tag(image))),
             None,
         )?;
         report_pull_progress(response.body, &mut io::stderr())
             .map_err(|error| format!("{}: {}", self.socket.display(), error))
+    }
+}
+
+/// An image reference with a tag or a digest: "latest" is added when it has
+/// neither, as "docker pull" does.  The API pulls every tag of a repository
+/// named alone.  A ":" before the last "/" belongs to a registry port, as in
+/// "registry:5000/freeunit".
+fn with_tag(image: &str) -> String {
+    let name = image.rsplit('/').next().unwrap_or(image);
+    if image.contains('@') || name.contains(':') {
+        image.to_string()
+    } else {
+        format!("{}:latest", image)
     }
 }
 
@@ -532,26 +545,12 @@ pub fn deploy_new_container(
         .get_json("POST", "/containers/create", Some(&container_conf))
         .map_err(docker_error)?;
 
-    // create container gives us an ID
-    // but start container requires a name
-    let filters = serde_json::json!({ "id": [resp.id] }).to_string();
-    let info = docker
-        .list_containers(&format!("?all=true&filters={}", encode_path_segment(&filters)))
-        .map_err(docker_error)?;
-
-    let name = match info.first() {
-        None => return Err(docker_error("couldnt find new container".to_string())),
-        Some(ctr) => match ctr.names.as_ref().and_then(|names| names.first()) {
-            None => return Err(docker_error("new container has no name".to_string())),
-            Some(name) => name.strip_prefix(MAIN_SEPARATOR).unwrap_or(name).to_string(),
-        },
-    };
-
     // start our container
     docker
         .request(
             "POST",
-            &format!("/containers/{}/start", encode_path_segment(&name)),
+            // The start endpoint takes the id that create returned.
+            &format!("/containers/{}/start", encode_path_segment(&resp.id)),
             None,
         )
         .and_then(|response| {
@@ -574,6 +573,17 @@ pub fn pid_is_dockerized(pid: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_without_a_tag_gets_latest() {
+        assert_eq!(with_tag("freeunitorg/freeunit"), "freeunitorg/freeunit:latest");
+        assert_eq!(with_tag("registry:5000/freeunit"), "registry:5000/freeunit:latest");
+        assert_eq!(
+            with_tag("ghcr.io/freeunitorg/freeunit:latest-minimal"),
+            "ghcr.io/freeunitorg/freeunit:latest-minimal"
+        );
+        assert_eq!(with_tag("freeunit@sha256:abcd"), "freeunit@sha256:abcd");
+    }
 
     #[test]
     fn matches_a_unitd_command_as_the_regex_did() {
