@@ -71,7 +71,11 @@ pub fn wait_for_sockets(cli: &UnitCtl) -> Result<Vec<ControlSocket>, UnitctlErro
                 }
             } else {
                 let sock = res.unwrap();
-                if let Err(e) = UnitClient::new(sock.clone()).status() {
+                // A stopped controller accepts the connection into the
+                // backlog and never answers.  Bound each attempt by the
+                // interval between attempts, so the loop goes on.
+                let attempt_time = wait_time.max(Duration::from_secs(1));
+                if let Err(e) = UnitClient::new(sock.clone()).with_timeout(attempt_time).status() {
                     eprintln!("Unable to access status endpoint: {}", *e);
                     continue;
                 }
@@ -142,4 +146,88 @@ fn wait_for_unavailable_tcp_socket() {
         UnitctlError::WaitTimeoutError => {}
         _ => panic!("Expected WaitTimeoutError"),
     }
+}
+
+/// Runs the wait loop with two tries of 1 s against a controller that
+/// accepts every connection and never answers.  It must stop with
+/// WaitTimeoutError, after two attempts of 1 s and one sleep of 1 s.
+#[cfg(test)]
+fn wait_for_silent_controller(control_socket: ControlSocket) {
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    let cli = UnitCtl {
+        control_socket_addresses: Some(vec![control_socket]),
+        wait_time_seconds: Some(1u8),
+        wait_max_tries: Some(2u8),
+        command: crate::unitctl::Commands::Status {
+            output_format: crate::output_format::OutputFormat::JsonPretty,
+        },
+    };
+
+    // The outer bound only stops the test from hanging when the loop has
+    // no bound of its own.
+    let (sender, receiver) = mpsc::channel();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let outcome = match wait_for_sockets(&cli) {
+            Err(UnitctlError::WaitTimeoutError) => Ok(()),
+            Err(error) => Err(format!("expected WaitTimeoutError, got {}", error)),
+            Ok(_) => Err("expected WaitTimeoutError, got a socket".to_string()),
+        };
+        let _ = sender.send(outcome);
+    });
+
+    match receiver.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(())) => {}
+        Ok(Err(message)) => panic!("{}", message),
+        Err(_) => panic!("wait_for_sockets() did not return within 10s"),
+    }
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(6), "wait took {:?}", elapsed);
+}
+
+/// A controller on a Unix socket that accepts the connection and never
+/// answers must not hold the wait loop past its bound.
+#[test]
+fn wait_for_silent_unix_socket() {
+    use std::os::unix::net::UnixListener;
+
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("silent.sock");
+    let listener = UnixListener::bind(&path).expect("bind socket file");
+
+    // Accept every connection and keep it open without an answer.
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            match stream {
+                Ok(stream) => held.push(stream),
+                Err(_) => break,
+            }
+        }
+    });
+
+    wait_for_silent_controller(ControlSocket::try_from(format!("unix:{}", path.display())).expect("parse unix:path"));
+}
+
+/// The same for a controller on a TCP socket.
+#[test]
+fn wait_for_silent_tcp_socket() {
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a TCP port");
+    let address = listener.local_addr().expect("local address");
+
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            match stream {
+                Ok(stream) => held.push(stream),
+                Err(_) => break,
+            }
+        }
+    });
+
+    wait_for_silent_controller(ControlSocket::try_from(format!("http://{}", address)).expect("parse http address"));
 }

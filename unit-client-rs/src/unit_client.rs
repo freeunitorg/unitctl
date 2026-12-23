@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::fmt::Debug;
 use std::io;
+use std::time::Duration;
 
 use custom_error::custom_error;
 use http::uri::PathAndQuery;
@@ -90,6 +91,9 @@ impl UnitClientError {
 #[derive(Debug)]
 pub struct UnitClient {
     pub control_socket: ControlSocket,
+    /// How long a connect, a read or a write may block.  None waits for
+    /// good.
+    timeout: Option<Duration>,
 }
 
 /// Percent-encodes one path segment.  Every byte but the RFC 3986
@@ -168,7 +172,31 @@ fn describe_error_body(body: &serde_json::Value) -> (String, String, String, Str
 
 impl UnitClient {
     pub fn new(control_socket: ControlSocket) -> Self {
-        Self { control_socket }
+        Self {
+            control_socket,
+            timeout: None,
+        }
+    }
+
+    /// Bounds each request: its connect, and then each read and write of
+    /// the request and the response, as transport::connect() says.  A
+    /// controller that takes the connection and never answers then fails
+    /// the request instead of holding it for good.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// A read or write that ran out of time fails with EAGAIN on Linux,
+    /// which prints as "Resource temporarily unavailable".  Say what
+    /// happened instead.
+    fn name_timeout(&self, error: io::Error) -> io::Error {
+        match (self.timeout, error.kind()) {
+            (Some(timeout), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                io::Error::new(io::ErrorKind::TimedOut, format!("no answer within {:?}", timeout))
+            }
+            _ => error,
+        }
     }
 
     /// The value of the Host header.  A Unix domain socket has no host name,
@@ -205,13 +233,18 @@ impl UnitClient {
         })?;
 
         let communication_error = |source: io::Error| UnitClientError::CommunicationError {
-            source,
+            source: self.name_timeout(source),
             control_socket_address: self.control_socket.to_string(),
             path: path.to_string(),
         };
 
-        let mut connection = transport::connect(&self.control_socket)
-            .map_err(|error| UnitClientError::connect(error, self.control_socket.to_string(), path.to_string()))?;
+        let mut connection = transport::connect(&self.control_socket, self.timeout).map_err(|error| {
+            UnitClientError::connect(
+                self.name_timeout(error),
+                self.control_socket.to_string(),
+                path.to_string(),
+            )
+        })?;
 
         let mut headers = vec![("User-Agent", USER_AGENT)];
         if let Some(content_type) = content_type {
@@ -238,7 +271,7 @@ impl UnitClient {
         let body_bytes = response
             .into_body_bytes(usize::try_from(length_hint).unwrap_or(usize::MAX))
             .map_err(|error| UnitClientError::BodyReadError {
-                source: error,
+                source: self.name_timeout(error),
                 control_socket_address: self.control_socket.to_string(),
                 path: path.to_string(),
             })?;
