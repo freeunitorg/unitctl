@@ -44,11 +44,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   socket of a unitd started with `--control none` as "none". A command that
   needs the control API then exits with code 12 and names the status socket,
   instead of trying a build-time default socket that unitd did not open.
+- When several unitd run, no `-s` is given and stdin and stderr are a
+  terminal, unitctl lists them (pid, version, owner, sockets, container) and
+  asks which one to use. Elsewhere it lists them in the error, exit code 11.
 
 ### Fixed
 - A control socket in the abstract namespace (`unix:@name`) is reached.
   unitctl used to look for a file named `@name` and reported that the socket
   was not found.
+- `--wait-timeout-seconds` no longer reports a timeout when the last try
+  succeeds.
+- Without `-s`, `--wait-timeout-seconds` also waits for a unitd to start.
+  It used to give up at once with "No running unit instances found".
 - `--wait` no longer waits forever for a controller that accepts the
   connection and does not answer. An attempt gives up when the controller
   stays silent for the `--wait-timeout-seconds` value, at least 1 second.

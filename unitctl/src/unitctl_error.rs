@@ -8,7 +8,6 @@ use custom_error::custom_error;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ControlSocketErrorKind {
     NotFound,
-    Permissions,
     Parse,
     General,
 }
@@ -55,19 +54,6 @@ impl UnitctlError {
             UnitctlError::UnitClientError { .. } => 13,
             UnitctlError::WaitTimeoutError => 14,
             _ => 99,
-        }
-    }
-
-    pub fn retryable(&self) -> bool {
-        match self {
-            UnitctlError::ControlSocketError { kind, .. } => {
-                // try again because there is no socket created yet
-                ControlSocketErrorKind::NotFound == *kind
-            }
-            // try again because unit isn't running
-            UnitctlError::NoUnitInstancesError => true,
-            // do not retry because this is an unrecoverable error
-            _ => false,
         }
     }
 }

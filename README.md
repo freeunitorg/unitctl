@@ -317,12 +317,33 @@ $ unitctl export -f - > config.tar
 *Note:* This command does not support operating on multiple instances of Unit at once.
 
 ### Wait for socket to become available
-All commands support waiting on unix sockets for availability.
+All commands can wait for unitd: with `--wait-timeout-seconds`, unitctl tries
+up to `--wait-max-tries` times, that many seconds apart, until the socket
+answers `GET /status`. Without `-s` it also waits for a unitd to be started.
 
 ```
-$ unitctl --wait-timeout-seconds=3 --wait-max-tries=4 import /opt/unit/config`
-Waiting for 3s control socket to be available try 2/4...
-Waiting for 3s control socket to be available try 3/4...
-Waiting for 3s control socket to be available try 4/4...
+$ unitctl --wait-timeout-seconds=3 --wait-max-tries=4 import /opt/unit/config
+No running unit instances found
+Waiting 3s for unitd, try 2/4...
+No running unit instances found
+Waiting 3s for unitd, try 3/4...
+No running unit instances found
+Waiting 3s for unitd, try 4/4...
+No running unit instances found
 Timeout waiting for unit to start has been exceeded
 ```
+
+### Several running instances
+Without `-s`, unitctl uses the one unitd it finds. When several run and
+unitctl is started at a terminal, it lists them and asks which one to use:
+
+```
+$ unitctl status
+Several unitd instances are running:
+  1) pid 1203, unitd 1.38.0, user root, control none, status 127.0.0.1:9090
+  2) pid 1311, unitd 1.37.3, user root, control unix:/var/run/control.unit.sock
+Use which one? [1-2, empty to cancel]: 1
+```
+
+In a script, a pipe or CI, where stdin or stderr is not a terminal, it does
+not ask: it lists them and exits with code 11.

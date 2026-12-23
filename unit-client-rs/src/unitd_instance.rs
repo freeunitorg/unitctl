@@ -58,8 +58,10 @@ impl Serialize for UnitdInstance {
 }
 
 impl UnitdInstance {
+    /// The running unitd main processes and containers, ordered by pid so a
+    /// list of them reads the same each time.
     pub fn running_unitd_instances() -> Vec<UnitdInstance> {
-        Self::collect_unitd_processes(
+        let mut instances = Self::collect_unitd_processes(
             UnitdProcess::find_unitd_processes()
                 .into_iter()
                 .chain(
@@ -69,7 +71,9 @@ impl UnitdInstance {
                         .collect::<Vec<_>>(),
                 )
                 .collect(),
-        )
+        );
+        instances.sort_by_key(|instance| instance.process.process_id);
+        instances
     }
 
     /// Find all running unitd processes and convert them into UnitdInstances and filter
@@ -173,6 +177,32 @@ impl UnitdInstance {
             // This converts processes into a UnitdInstance
             .map(map_process_to_unitd_instance)
             .collect()
+    }
+
+    /// One line that tells this unitd from another: pid, version, owner,
+    /// sockets and container.  Used when unitctl asks which one to use.
+    pub fn summary(&self) -> String {
+        let mut line = format!("pid {}", self.process.process_id);
+        if let Some(version) = self.version() {
+            line.push_str(&format!(", unitd {}", version));
+        }
+        if let Some(user) = &self.process.user {
+            line.push_str(&format!(", user {}", user.name));
+        }
+        match self.control_api_socket_address() {
+            Some(control) => line.push_str(&format!(", control {}", control)),
+            None if self.control_api_disabled() => line.push_str(", control none"),
+            None => line.push_str(", control unknown"),
+        }
+        if let Some(status) = self.status_socket_address() {
+            line.push_str(&format!(", status {}", status));
+        }
+        if let Some(id) = self.process.container.as_ref().and_then(|c| c.container_id.as_ref()) {
+            line.push_str(&format!(", container {}", id.chars().take(12).collect::<String>()));
+        }
+        // A process title is local text that anyone who starts a process
+        // writes; keep terminal controls out of it.
+        line.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
     }
 
     fn version(&self) -> Option<String> {
@@ -431,6 +461,27 @@ mod tests {
             "{}",
             shown
         );
+    }
+
+    #[test]
+    fn summary_names_the_sockets_and_drops_terminal_controls() {
+        let instance = instance_with_title(
+            "unit: main v1.38.0 [/usr/sbin/unitd --control unix:/run/u\x1b[2J.sock --status 127.0.0.1:9090]",
+        );
+        let summary = instance.summary();
+        assert!(
+            summary.starts_with(&format!("pid {}, unitd 1.38.0", instance.process.process_id)),
+            "{}",
+            summary
+        );
+        assert!(
+            summary.contains(", control unix:/run/u?[2J.sock, status 127.0.0.1:9090"),
+            "{}",
+            summary
+        );
+
+        let instance = instance_with_title("unit: main v1.38.0 [/usr/sbin/unitd --control none]");
+        assert!(instance.summary().ends_with(", control none"), "{}", instance.summary());
     }
 
     #[test]

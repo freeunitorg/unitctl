@@ -28,7 +28,6 @@ pub(crate) struct UnitCtl {
 
     #[arg(
         required = false,
-        default_missing_value = "1",
         value_parser = parse_u8,
         short = 'w',
         long = "wait-timeout-seconds",

@@ -16,6 +16,7 @@ mod cmd;
 mod inputfile;
 pub mod known_size;
 mod output_format;
+mod pick;
 mod requests;
 mod unitctl;
 mod unitctl_error;
