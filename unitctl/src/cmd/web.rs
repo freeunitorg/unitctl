@@ -38,6 +38,9 @@ const APP_CSS: &str = include_str!("../../web/app.css");
 
 /// Connections served at once.  An open page holds one for /events.
 const MAX_CONNECTIONS: usize = 32;
+/// Pages on /events at once.  Fewer than MAX_CONNECTIONS, so that idle
+/// listeners cannot keep the page itself from loading.
+const MAX_LISTENERS: usize = 24;
 /// The longest request head taken: request line and headers.
 const MAX_HEAD: usize = 8 * 1024;
 /// How long a client has to send its whole request head.
@@ -151,10 +154,22 @@ impl Feed {
 struct Listening<'a>(&'a Feed);
 
 impl<'a> Listening<'a> {
-    fn start(feed: &'a Feed) -> Self {
-        feed.lock().listeners += 1;
+    /// None when MAX_LISTENERS pages listen already.
+    fn start(feed: &'a Feed) -> Option<Self> {
+        {
+            let mut state = feed.lock();
+            if state.listeners >= MAX_LISTENERS {
+                return None;
+            }
+            // The first page after a pause gets no answer from before the
+            // pause: the poller asks unitd at once.
+            if state.listeners == 0 {
+                state.taken = None;
+            }
+            state.listeners += 1;
+        }
         feed.changed.notify_all();
-        Listening(feed)
+        Some(Listening(feed))
     }
 }
 
@@ -219,13 +234,32 @@ fn serve(listener: TcpListener, web: Arc<Web>) {
     }
 }
 
-/// Asks unitd for /status once per interval while a page listens.
+/// Asks unitd for /status once per interval while a page listens.  A page
+/// that comes after a pause gets a fresh answer at once, not one from before
+/// the pause.
 fn poll(web: &Web) {
     loop {
         {
             let mut state = web.feed.lock();
-            while state.listeners == 0 {
-                state = web.feed.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+            loop {
+                // Nobody listens: wait for a page.  The last answer is
+                // recent: wait for the rest of the interval.  Else ask now.
+                let left = state.taken.and_then(|taken| web.interval.checked_sub(taken.elapsed()));
+                let wait = match (state.listeners, left) {
+                    (0, _) => None,
+                    (_, Some(left)) if !left.is_zero() => Some(left),
+                    _ => break,
+                };
+                state = match wait {
+                    None => web.feed.changed.wait(state).unwrap_or_else(PoisonError::into_inner),
+                    Some(wait) => {
+                        web.feed
+                            .changed
+                            .wait_timeout(state, wait)
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0
+                    }
+                };
             }
         }
 
@@ -237,7 +271,6 @@ fn poll(web: &Web) {
             state.taken = Some(Instant::now());
         }
         web.feed.changed.notify_all();
-        thread::sleep(web.interval);
     }
 }
 
@@ -278,6 +311,7 @@ fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
     let mut head = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
 
+    // Read until the blank line that ends the head, then parse it once.
     let length = loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -293,14 +327,13 @@ fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
             }
             Err(error) => return Err(error),
         };
+        let from = head.len().saturating_sub(3);
         head.extend_from_slice(&chunk[..read]);
-
-        let mut headers = [httparse::EMPTY_HEADER; 32];
-        let mut request = httparse::Request::new(&mut headers);
-        match request.parse(&head) {
-            Ok(httparse::Status::Complete(length)) => break length,
-            Ok(httparse::Status::Partial) if head.len() < MAX_HEAD => continue,
-            _ => return Ok(None),
+        if let Some(end) = head[from..].windows(4).position(|window| window == b"\r\n\r\n") {
+            break from + end + 4;
+        }
+        if head.len() >= MAX_HEAD {
+            return Ok(None);
         }
     };
     if length > MAX_HEAD {
@@ -309,7 +342,7 @@ fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
 
     let mut headers = [httparse::EMPTY_HEADER; 32];
     let mut request = httparse::Request::new(&mut headers);
-    if request.parse(&head[..length]).is_err() {
+    if !matches!(request.parse(&head[..length]), Ok(httparse::Status::Complete(_))) {
         return Ok(None);
     }
     let header = |name: &str| {
@@ -467,20 +500,22 @@ fn respond_with(
 
 /// Streams /status to one page until it goes away.
 fn events(stream: &mut TcpStream, web: &Web) -> io::Result<()> {
+    let Some(_listening) = Listening::start(&web.feed) else {
+        // The page tries again after a while; see app.js.
+        return respond(stream, 503, "text/plain; charset=utf-8", b"Too many pages\n", false);
+    };
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n{}\r\nretry: 3000\n\n",
         COMMON_HEADERS
     );
     stream.write_all(head.as_bytes())?;
 
-    let _listening = Listening::start(&web.feed);
     // An event taken before this page came is sent at once if it is recent;
-    // one from before a pause, when no page listened, is not.
+    // an older one is not, and the poller, woken by this page, takes a new
+    // one now.
     let mut seen = {
         let state = web.feed.lock();
-        let recent = state
-            .taken
-            .is_some_and(|taken| taken.elapsed() <= web.interval + UNITD_TIMEOUT);
+        let recent = state.taken.is_some_and(|taken| taken.elapsed() <= web.interval);
         if recent {
             0
         } else {
@@ -545,6 +580,27 @@ fn host_allowed(host: Option<&str>, allowed: &[String]) -> bool {
     !name.is_empty() && (name == "localhost" || allowed.contains(&name))
 }
 
+/// An --allow-host value: a bare host name, as the Host header carries it
+/// without its port.
+pub(crate) fn parse_host_name(value: &str) -> Result<String, String> {
+    let name = normalize_host_name(value);
+    let label_ok = |label: &str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    if !name.is_empty() && name.len() <= 253 && name.split('.').all(label_ok) {
+        Ok(name)
+    } else {
+        Err(format!(
+            "{} is not a host name such as dash.example: no scheme, port or path",
+            value
+        ))
+    }
+}
+
 /// The --listen value: an IP address and a port.
 pub(crate) fn parse_listen_address(value: &str) -> Result<SocketAddr, String> {
     value
@@ -598,6 +654,23 @@ mod tests {
             assert!(!host_allowed(Some(host), &allowed), "{}", host);
         }
         assert!(!host_allowed(None, &allowed));
+    }
+
+    #[test]
+    fn allow_host_values() {
+        assert_eq!(parse_host_name("Dash.Example.").unwrap(), "dash.example");
+        assert_eq!(parse_host_name("unit-1").unwrap(), "unit-1");
+        for bad in [
+            "",
+            "dash.example:8443",
+            "http://dash.example",
+            "dash..example",
+            "-x.example",
+            "a b",
+            "dash/",
+        ] {
+            assert!(parse_host_name(bad).is_err(), "{}", bad);
+        }
     }
 
     #[test]
@@ -753,6 +826,45 @@ mod tests {
         // took three requests or so, not five.
         let requests = fake_unitd::requests(&seen).len();
         assert!((3..=4).contains(&requests), "{} requests", requests);
+    }
+
+    #[test]
+    fn the_first_page_after_a_pause_waits_for_a_fresh_answer() {
+        let feed = Feed::default();
+        feed.lock().taken = Some(Instant::now());
+
+        // Nobody listened: the answer is from before the pause.
+        let first = Listening::start(&feed).unwrap();
+        assert!(feed.lock().taken.is_none());
+
+        // A second page shares the answer the first one got.
+        feed.lock().taken = Some(Instant::now());
+        let second = Listening::start(&feed).unwrap();
+        assert!(feed.lock().taken.is_some());
+        drop((first, second));
+        assert_eq!(feed.lock().listeners, 0);
+    }
+
+    #[test]
+    fn idle_pages_leave_room_for_the_page_itself() {
+        let (socket, _seen) = fake_unitd::start();
+        let address = start_web(socket);
+
+        let mut held = Vec::new();
+        for _ in 0..MAX_LISTENERS {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .write_all(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                .unwrap();
+            let mut first = [0u8; 15];
+            stream.read_exact(&mut first).unwrap();
+            assert_eq!(&first, b"HTTP/1.1 200 OK");
+            held.push(stream);
+        }
+        let more = send(address, "GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(more.starts_with("HTTP/1.1 503 "), "{}", more);
+        let page = send(address, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(page.starts_with("HTTP/1.1 200 "), "{}", page);
     }
 
     #[test]

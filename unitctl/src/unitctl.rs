@@ -218,6 +218,7 @@ pub struct WebArgs {
     #[arg(
         long = "allow-host",
         value_name = "NAME",
+        value_parser = crate::cmd::web::parse_host_name,
         help = "Another host name the page may be opened by, such as the name of a proxy in front of it. Can be given more than once"
     )]
     pub allow_hosts: Vec<String>,

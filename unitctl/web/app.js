@@ -31,7 +31,7 @@ const L={
   ago:s=>`${s} s ago`,now:'now',sec:s=>`${s} s`,
   table:'The same numbers as a table',cols:['Application','Running','Busy','Idle','Starting','Active requests'],
   note:'Waiting requests are counted as active requests minus busy processes. That holds while a process has one thread; with several threads some of the “waiting” ones already run.',
-  about:(v,s)=>`unitctl ${v} web. It only reads GET /status from ${s}; nothing on this page can change unitd.`},
+  about:(v,s)=>`unitctl ${v} web. It reads only GET /status (and passes on GET /metrics) from ${s}; nothing here can change unitd.`},
  ru:{
   title:'Окна FreeUnit',connecting:'Подключение…',
   live:(s,i)=>`Живой сервер: unitd на ${s}, раз в ${i} с`,
@@ -52,7 +52,7 @@ const L={
   ago:s=>`${s} с назад`,now:'сейчас',sec:s=>`${s} с`,
   table:'Те же числа таблицей',cols:['Приложение','Работает','Занято','Свободно','Запускается','Активных запросов'],
   note:'Ждущие запросы посчитаны так: активные запросы минус занятые процессы. Это верно, когда у процесса один поток. Если потоков несколько, часть «ждущих» на деле уже выполняется.',
-  about:(v,s)=>`unitctl ${v} web. Читает только GET /status с ${s}; отсюда ничего в unitd изменить нельзя.`}};
+  about:(v,s)=>`unitctl ${v} web. Читает только GET /status (и передаёт GET /metrics) с ${s}; отсюда ничего в unitd изменить нельзя.`}};
 const lang=(navigator.languages||[navigator.language]).map(l=>String(l).slice(0,2)).find(l=>L[l])||'en',T=L[lang];
 document.documentElement.lang=lang;
 const fmt=n=>n.toLocaleString(lang);
@@ -62,7 +62,7 @@ const num=v=>typeof v=='number'&&isFinite(v)?v:0;
 const pack=(t,s)=>[t,num(s.connections.accepted),num(s.connections.active),num(s.connections.idle),num(s.connections.closed),num(s.requests&&s.requests.total),s.access_log?num(s.access_log.lost):null,
  Object.fromEntries(Object.entries(s.applications).map(([k,a])=>{const p=a.processes||{},r=a.requests||{};return[k,[num(p.running),num(p.starting),num(p.idle),num(r.active)]]}))];
 let S=[],cur=0,t0=performance.now(),socket='';
-const app=(s,k)=>{const a=s[7][k];if(!a)return null;const busy=Math.max(0,a[0]-a[2]);return{run:a[0],boot:a[1],idle:a[0]-busy,busy,act:a[3],wait:Math.max(0,a[3]-busy)}};
+const app=(s,k)=>{const a=Object.hasOwn(s[7],k)?s[7][k]:null;if(!a)return null;const busy=Math.max(0,a[0]-a[2]);return{run:a[0],boot:a[1],idle:a[0]-busy,busy,act:a[3],wait:Math.max(0,a[3]-busy)}};
 // a counter that went down means the router restarted: there is no rate for that step
 const rate=(i,n=1)=>{const j=Math.max(0,i-n);if(j===i)return null;const d=S[i][5]-S[j][5],t=S[i][0]-S[j][0];return d<0||t<=0?null:d/t};
 const names=()=>{const o=[];for(const s of S)for(const k in s[7])if(!o.includes(k))o.push(k);return o};
@@ -135,14 +135,18 @@ function start(){
  for(const[id,k]of[['k-busy','kBusy'],['k-idle','kIdle'],['k-boot','kBoot'],['k-wait','kWait'],['t-table','table'],['note','note']])$(id).textContent=T[k];
  let interval=2;
  fetch('about',{cache:'no-store'}).then(r=>r.json()).then(a=>{socket=String(a.socket);interval=a.interval;$('about').textContent=T.about(String(a.unitctl),socket)}).catch(()=>{});
- const events=new EventSource('events');
+ // EventSource reconnects by itself after a dropped stream, but gives up
+ // for good after an answer that is not 200, such as the 503 unitctl sends
+ // when too many pages are open: then try again after a while.
+ const listen=()=>{const events=new EventSource('events');
  events.addEventListener('status',e=>{
   let s;try{s=JSON.parse(e.data)}catch{s=null}
   if(!s||typeof s!='object'||!s.connections||!s.applications||typeof s.applications!='object'){mode(T.notStatus,1);return}
   S.push(pack((performance.now()-t0)/1000,s));if(S.length>KEEP)S.shift();cur=S.length-1;
   mode(T.live(socket||'…',interval));draw()});
  events.addEventListener('failure',e=>{let f;try{f=JSON.parse(e.data).error}catch{f='?'}mode(T.failed(String(f)),1)});
- events.onerror=()=>mode(T.lost,1);
+ events.onerror=()=>{mode(T.lost,1);if(events.readyState===EventSource.CLOSED)setTimeout(listen,10000)}};
+ listen();
  let rw=0;new ResizeObserver(()=>{if(S.length&&rw!==innerWidth){rw=innerWidth;draw()}}).observe(document.body)}
 start();
 }

@@ -260,14 +260,15 @@ Serving http://127.0.0.1:7080/ for unitd at unix:/run/unit/status.sock
 
 It is part of the unitctl binary: no Docker, no Node, no files to install.
 
-- It reads `GET /status` only, from the status socket when unitd has one and
-  from the control socket otherwise, and passes it to the page as server-sent
+- It reads `GET /status` from the status socket when unitd has one and from
+  the control socket otherwise, and passes it to the page as server-sent
   events on `/events`. One request per interval (`-i`, 2 seconds by default)
   serves every open page, and none is made while no page is open.
-- It answers `GET` and `HEAD` for its page, `/status`, `/metrics` (from the
-  status socket of FreeUnit 1.38) and `/events`, and nothing else. No path of
-  the control API that could change the configuration can be reached through
-  it.
+- It answers `GET` and `HEAD` for its page, `/about`, `/events`, and two
+  documents it asks unitd for on each request, `/status` and `/metrics` (the
+  latter from the status socket of FreeUnit 1.38), and nothing else. No path
+  of the control API that could change the configuration can be reached
+  through it.
 - It listens on `127.0.0.1:7080` (`-l` to change it) and answers only to an IP
   address, `localhost` and the names given with `--allow-host`, so a web page
   of another site cannot reach it by DNS rebinding.
