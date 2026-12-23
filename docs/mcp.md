@@ -21,9 +21,12 @@ Three tools that only read, always there:
 Three tools that change unitd, offered only with `--allow-changes`:
 
 - `unitd_config_set`: `PUT /config/<path>` with any JSON value.
-- `unitd_config_delete`: `DELETE /config/<path>`; an empty path is refused,
-  so the whole configuration cannot be deleted by one call.
+- `unitd_config_delete`: `DELETE /config/<path>`.
 - `unitd_app_restart`: `GET /control/applications/<name>/restart`.
+
+Both configuration tools need a path that is not empty, so no single call
+replaces or deletes the whole configuration; an agent changes one listener,
+route or application at a time.
 
 Each result carries the answer of unitd twice: as text (pretty JSON) for any
 client, and as `structuredContent` when it is an object. An error of unitd,
@@ -41,7 +44,8 @@ change (`destructiveHint`), so a client can ask the person before a change.
 Each change is written to stderr, which clients keep in their MCP log.
 
 A path is a path inside the configuration document: it is split at `/`,
-each segment is percent-encoded, and `.` and `..` are refused. A name such as
+each segment is percent-encoded, and `.` and `..` are refused, as they are as
+the name of an application to restart. A name such as
 `127.0.0.1:8080` works as it is; unitd decodes the segment (checked against a
 FreeUnit build).
 
@@ -62,16 +66,20 @@ earlier open with `initialize`. `unitctl mcp` serves both, which that revision
 calls dual-era:
 
 - a request whose `_meta` names 2026-07-28 is served statelessly, and its
-  result carries `resultType` and `serverInfo` in `_meta`;
+  result carries `resultType` and `serverInfo` in `_meta`. It must also carry
+  `io.modelcontextprotocol/clientCapabilities`, as that revision requires,
+  else it gets -32602. `initialize` and `ping`, which that revision removed,
+  get -32601 under its version;
 - a request that names another version gets error -32022 with the versions it
   supports;
-- `initialize` selects the legacy behavior: the answer names the version the
-  client asked for when it is one of 2025-11-25, 2025-06-18, 2025-03-26 and
-  2024-11-05, else 2025-11-25;
-- a request with neither a version nor an earlier `initialize` is refused
+- `initialize` without a version in `_meta` selects the legacy behavior: the
+  answer names the version the client asked for when it is 2025-11-25 or
+  2025-06-18, else 2025-11-25;
+- a request with neither a version nor an earlier `initialize` gets -32602
   with a message that says what to send.
 
-Batches (2025-03-26 only) are refused. Notifications, cancellation included,
+2025-03-26 and older are not offered: they require JSON-RPC batches, which
+this server refuses. Notifications, cancellation included,
 get no answer: a request is done in milliseconds, or within the five-second
 bound on each request to unitd.
 

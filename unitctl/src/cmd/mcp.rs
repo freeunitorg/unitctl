@@ -33,8 +33,10 @@ use unit_client_rs::unitd_instance::UnitdInstance;
 
 /// The revision served statelessly, with the version in each request.
 const MODERN: &str = "2026-07-28";
-/// The revisions served after `initialize`, newest first.
-const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// The revisions served after `initialize`, newest first.  Not 2025-03-26
+/// and older: they require JSON-RPC batches, which this server does not
+/// take.
+const LEGACY: [&str; 2] = ["2025-11-25", "2025-06-18"];
 /// The longest message taken.  A configuration sent with
 /// unitd_config_set is the only big one.
 const MAX_MESSAGE: usize = 8 * 1024 * 1024;
@@ -44,7 +46,11 @@ const UNITD_TIMEOUT: Duration = Duration::from_secs(5);
 /// process runs.
 const LIST_TTL_MS: u64 = 3_600_000;
 
+/// The tools offered only with --allow-changes.
+const CHANGING_TOOLS: [&str; 3] = ["unitd_config_set", "unitd_config_delete", "unitd_app_restart"];
+
 const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const META_SERVER: &str = "io.modelcontextprotocol/serverInfo";
 
 const INSTRUCTIONS: &str = "Reads the state of FreeUnit (unitd), the application server, on this machine. \
@@ -113,7 +119,7 @@ impl Server {
             let answer = match message {
                 Some(message) => self.handle(&message),
                 None => Some(error_answer(
-                    Value::Null,
+                    None,
                     RpcError::new(INVALID_REQUEST, format!("A message is at most {} bytes", MAX_MESSAGE)),
                 )),
             };
@@ -131,11 +137,11 @@ impl Server {
     fn handle(&mut self, message: &[u8]) -> Option<Value> {
         let message: Value = match serde_json::from_slice(message) {
             Ok(message) => message,
-            Err(error) => return Some(error_answer(Value::Null, RpcError::new(PARSE_ERROR, error.to_string()))),
+            Err(error) => return Some(error_answer(None, RpcError::new(PARSE_ERROR, error.to_string()))),
         };
         let Value::Object(message) = message else {
             return Some(error_answer(
-                Value::Null,
+                None,
                 RpcError::new(
                     INVALID_REQUEST,
                     "A message is one JSON-RPC object; batches are not supported",
@@ -143,58 +149,82 @@ impl Server {
             ));
         };
 
-        let method = message.get("method").and_then(Value::as_str);
         let Some(id) = message.get("id") else {
             // A notification: initialized, cancelled.  Nothing to answer, and
             // a request is never long enough here to be worth cancelling.
             return None;
         };
-        let Some(method) = method else {
+        if !message.contains_key("method") && (message.contains_key("result") || message.contains_key("error")) {
             // A response: this server sends no requests, so there is none to
             // match it to.
             return None;
-        };
-        if !(id.is_string() || id.is_i64() || id.is_u64()) || message.get("jsonrpc") != Some(&json!("2.0")) {
+        }
+        // An id the request cannot carry is not echoed back.
+        let echo = (id.is_string() || id.is_i64() || id.is_u64()).then(|| id.clone());
+        let method = message.get("method").and_then(Value::as_str);
+        let (Some(id), Some(method), Some("2.0")) = (&echo, method, message.get("jsonrpc").and_then(Value::as_str))
+        else {
             return Some(error_answer(
-                Value::Null,
+                echo,
                 RpcError::new(INVALID_REQUEST, "Not a JSON-RPC 2.0 request"),
             ));
-        }
+        };
 
         let params = match message.get("params") {
             None => Map::new(),
             Some(Value::Object(params)) => params.clone(),
             Some(_) => {
                 return Some(error_answer(
-                    id.clone(),
+                    echo,
                     RpcError::new(INVALID_PARAMS, "params is not an object"),
                 ))
             }
         };
         Some(match self.request(method, &params) {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err(error) => error_answer(id.clone(), error),
+            Err(error) => error_answer(echo, error),
         })
     }
 
     fn request(&mut self, method: &str, params: &Map<String, Value>) -> Result<Value, RpcError> {
-        let version = params
-            .get("_meta")
-            .and_then(|meta| meta.get(META_VERSION))
-            .map(|version| version.as_str().unwrap_or_default());
-        let modern = match version {
-            Some(MODERN) => true,
-            Some(requested) => {
+        let meta = params.get("_meta");
+        let modern = match meta.and_then(|meta| meta.get(META_VERSION)) {
+            None => false,
+            Some(Value::String(version)) if version == MODERN => true,
+            Some(Value::String(requested)) => {
                 return Err(RpcError(
                     UNSUPPORTED_PROTOCOL_VERSION,
                     "Unsupported protocol version".to_string(),
                     Some(json!({ "supported": supported_versions(), "requested": requested })),
                 ))
             }
-            None => false,
+            Some(_) => {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    format!("_meta \"{}\" is not a string", META_VERSION),
+                ))
+            }
         };
+        // 2026-07-28 requires the capabilities on every request; a request
+        // without them is malformed.
+        if modern
+            && !meta
+                .and_then(|meta| meta.get(META_CAPABILITIES))
+                .is_some_and(Value::is_object)
+        {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                format!("_meta \"{}\" is missing or not an object", META_CAPABILITIES),
+            ));
+        }
 
         let mut result = match method {
+            // Removed in 2026-07-28, and a request of that revision cannot
+            // make the process legacy.
+            "initialize" | "ping" if modern => Err(RpcError::new(
+                METHOD_NOT_FOUND,
+                format!("{} is not part of MCP {}", method, MODERN),
+            )),
             "initialize" => self.initialize(params),
             "server/discover" => Ok(json!({
                 "supportedVersions": supported_versions(),
@@ -205,7 +235,7 @@ impl Server {
             })),
             "ping" => Ok(json!({})),
             _ if !modern && !self.initialized => Err(RpcError::new(
-                INVALID_REQUEST,
+                INVALID_PARAMS,
                 format!(
                     "Name the protocol version in _meta \"{}\" ({}), or send initialize first ({})",
                     META_VERSION, MODERN, LEGACY[0]
@@ -309,14 +339,15 @@ impl Server {
             tools.push(json!({
                 "name": "unitd_config_set",
                 "title": "Set a part of the configuration",
-                "description": "Replaces the value at path in the configuration of unitd, or all of it \
-                                when path is empty. unitd checks the result and refuses an invalid \
-                                configuration, keeping the one it has. The change takes effect at once.",
+                "description": "Replaces the value at path in the configuration of unitd, such as one \
+                                listener or one application; not the whole configuration. unitd checks \
+                                the result and refuses an invalid configuration, keeping the one it has. \
+                                The change takes effect at once.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "pid": pid,
-                        "path": path("Where the value goes, such as \"listeners/127.0.0.1:8080\"."),
+                        "path": path("Where the value goes, such as \"listeners/127.0.0.1:8080\". Not empty."),
                         "value": { "description": "The new value, any JSON." },
                     },
                     "required": ["path", "value"],
@@ -374,37 +405,30 @@ impl Server {
             Some(_) => return Err(RpcError::new(INVALID_PARAMS, "arguments is not an object")),
         };
 
-        let changes = ["unitd_config_set", "unitd_config_delete", "unitd_app_restart"];
-        if changes.contains(&name) && !self.allow_changes {
+        // The definitions in tools() are the one list of tools and of the
+        // arguments each takes.
+        let Some(tool) = self.tools().into_iter().find(|tool| tool["name"] == name) else {
             return Err(RpcError::new(
                 INVALID_PARAMS,
-                format!(
-                    "Unknown tool {}: tools that change unitd need unitctl mcp --allow-changes",
-                    name
-                ),
+                if CHANGING_TOOLS.contains(&name) {
+                    format!(
+                        "Unknown tool {}: tools that change unitd need unitctl mcp --allow-changes",
+                        name
+                    )
+                } else {
+                    format!("Unknown tool {}", name)
+                },
             ));
-        }
-        let known = ["unitd_instances", "unitd_status", "unitd_config"];
-        if !known.contains(&name) && !changes.contains(&name) {
-            return Err(RpcError::new(INVALID_PARAMS, format!("Unknown tool {}", name)));
-        }
+        };
 
         // A tool that fails tells the model why, in its result, so that it
         // can correct itself.
-        Ok(tool_result(self.run_tool(name, &arguments)))
+        Ok(tool_result(
+            check_arguments(&tool, &arguments).and_then(|()| self.run_tool(name, &arguments)),
+        ))
     }
 
     fn run_tool(&self, name: &str, arguments: &Map<String, Value>) -> Result<Value, String> {
-        let allowed: &[&str] = match name {
-            "unitd_instances" => &[],
-            "unitd_status" => &["pid"],
-            "unitd_config" | "unitd_config_delete" => &["pid", "path"],
-            "unitd_config_set" => &["pid", "path", "value"],
-            _ => &["pid", "name"],
-        };
-        if let Some(unknown) = arguments.keys().find(|key| !allowed.contains(&key.as_str())) {
-            return Err(format!("{} takes no argument {}", name, unknown));
-        }
         let pid = match arguments.get("pid") {
             None => None,
             Some(pid) => Some(
@@ -426,15 +450,16 @@ impl Server {
             }
             "unitd_status" => self.send(pid, SocketUse::Status, "GET", "/status", None),
             "unitd_config" => self.send(pid, SocketUse::Control, "GET", &format!("/config{}", path), None),
+            "unitd_config_set" | "unitd_config_delete" if path.is_empty() => Err(format!(
+                "{} needs a path inside the configuration: it does not replace or delete all of it",
+                name
+            )),
             "unitd_config_set" => {
                 let value = arguments.get("value").ok_or("unitd_config_set needs a value")?;
                 eprintln!("unitctl mcp: PUT /config{}", path);
                 self.send(pid, SocketUse::Control, "PUT", &format!("/config{}", path), Some(value))
             }
             "unitd_config_delete" => {
-                if path.is_empty() {
-                    return Err("unitd_config_delete needs a path: it does not delete the whole configuration".into());
-                }
                 eprintln!("unitctl mcp: DELETE /config{}", path);
                 self.send(pid, SocketUse::Control, "DELETE", &format!("/config{}", path), None)
             }
@@ -442,7 +467,7 @@ impl Server {
                 let name = arguments
                     .get("name")
                     .and_then(Value::as_str)
-                    .filter(|name| !name.is_empty())
+                    .filter(|name| !name.is_empty() && *name != "." && *name != "..")
                     .ok_or("unitd_app_restart needs the name of an application")?;
                 let path = format!("/control/applications/{}/restart", encode_path_segment(name));
                 eprintln!("unitctl mcp: GET {}", path);
@@ -502,6 +527,27 @@ impl Server {
         // unitd answers JSON; anything else is passed on as text.
         Ok(serde_json::from_slice(&answer).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&answer).into())))
     }
+}
+
+/// Checks the arguments against the input schema of the tool: no
+/// argument it does not name, and every one it requires.
+fn check_arguments(tool: &Value, arguments: &Map<String, Value>) -> Result<(), String> {
+    let name = tool["name"].as_str().unwrap_or_default();
+    let schema = &tool["inputSchema"];
+    let known = schema["properties"].as_object();
+    if let Some(unknown) = arguments
+        .keys()
+        .find(|key| !known.is_some_and(|known| known.contains_key(*key)))
+    {
+        return Err(format!("{} takes no argument {}", name, unknown));
+    }
+    for required in schema["required"].as_array().into_iter().flatten() {
+        let required = required.as_str().unwrap_or_default();
+        if !arguments.contains_key(required) {
+            return Err(format!("{} needs the argument {}", name, required));
+        }
+    }
+    Ok(())
 }
 
 /// Reads one line.  None at the end of the input; Some(None) for a line
@@ -579,12 +625,18 @@ fn tool_result(result: Result<Value, String>) -> Value {
     }
 }
 
-fn error_answer(id: Value, RpcError(code, message, data): RpcError) -> Value {
+/// An error answer.  Without an id when the request had none that could be
+/// read: the member is optional for errors, and null is no request id.
+fn error_answer(id: Option<Value>, RpcError(code, message, data): RpcError) -> Value {
     let mut error = json!({ "code": code, "message": message });
     if let Some(data) = data {
         error["data"] = data;
     }
-    json!({ "jsonrpc": "2.0", "id": id, "error": error })
+    let mut answer = json!({ "jsonrpc": "2.0", "error": error });
+    if let Some(id) = id {
+        answer["id"] = id;
+    }
+    answer
 }
 
 fn supported_versions() -> Vec<&'static str> {
@@ -708,8 +760,39 @@ mod tests {
     fn without_a_version_or_initialize_a_call_is_refused() {
         let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
         let answers = exchange(&mut server(None, false), input);
-        assert_eq!(answers[0]["error"]["code"], INVALID_REQUEST);
+        assert_eq!(answers[0]["error"]["code"], INVALID_PARAMS);
         assert!(answers[0]["error"]["message"].as_str().unwrap().contains("initialize"));
+    }
+
+    #[test]
+    fn a_modern_request_needs_its_meta_and_no_handshake() {
+        let mut server = server(None, false);
+        let input = String::new()
+            // No capabilities.
+            + r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+            + "\n"
+            // A version that is not a string.
+            + r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":20260728}}}"#
+            + "\n"
+            // initialize and ping are gone in 2026-07-28 ...
+            + &modern(3, "initialize", json!({ "protocolVersion": "2025-11-25" }))
+            + &modern(4, "ping", json!({}))
+            // ... and the initialize above did not make the process legacy.
+            + r#"{"jsonrpc":"2.0","id":5,"method":"tools/list"}"#
+            + "\n";
+        let answers = exchange(&mut server, &input);
+        let codes: Vec<&Value> = answers.iter().map(|answer| &answer["error"]["code"]).collect();
+        assert_eq!(
+            codes,
+            [
+                &json!(INVALID_PARAMS),
+                &json!(INVALID_PARAMS),
+                &json!(METHOD_NOT_FOUND),
+                &json!(METHOD_NOT_FOUND),
+                &json!(INVALID_PARAMS)
+            ]
+        );
+        assert!(!server.initialized);
     }
 
     #[test]
@@ -782,8 +865,16 @@ mod tests {
             )
             + &call(3, "unitd_config_delete", json!({ "path": "applications/blog" }))
             + &call(4, "unitd_config_delete", json!({ "path": "/" }))
-            + &call(5, "unitd_app_restart", json!({ "name": "blog" }));
+            + &call(5, "unitd_app_restart", json!({ "name": "blog" }))
+            // Never the whole configuration, and never out of the path.
+            + &call(6, "unitd_config_set", json!({ "value": {} }))
+            + &call(7, "unitd_config_set", json!({ "path": "", "value": {} }))
+            + &call(8, "unitd_app_restart", json!({ "name": ".." }))
+            + &call(9, "unitd_config_delete", json!({}));
         let answers = exchange(&mut changing, &input);
+        for answer in &answers[5..] {
+            assert_eq!(answer["result"]["isError"], true, "{}", answer);
+        }
         assert_eq!(
             answers[0]["result"]["structuredContent"]["success"],
             "Reconfiguration done."
@@ -819,7 +910,8 @@ mod tests {
             + &call(3, "unitd_config", json!({ "path": 5 }))
             + &call(4, "no_such_tool", json!({}))
             + &modern(5, "tools/call", json!({ "arguments": {} }))
-            + &modern(6, "resources/list", json!({}));
+            + &modern(6, "resources/list", json!({}))
+            + "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":5}\n";
         let answers = exchange(&mut server, &input);
         for answer in &answers[..3] {
             assert_eq!(answer["result"]["isError"], true, "{}", answer);
@@ -827,6 +919,8 @@ mod tests {
         assert_eq!(answers[3]["error"]["code"], INVALID_PARAMS);
         assert_eq!(answers[4]["error"]["code"], INVALID_PARAMS);
         assert_eq!(answers[5]["error"]["code"], METHOD_NOT_FOUND);
+        assert_eq!(answers[6]["error"]["code"], INVALID_REQUEST);
+        assert_eq!(answers[6]["id"], 7);
     }
 
     #[test]
@@ -842,6 +936,10 @@ mod tests {
             + &long
             + "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}";
         let answers = exchange(&mut server(None, false), &input);
+        // An id that could not be read is left out, not null.
+        assert!(answers[0].get("id").is_none(), "{}", answers[0]);
+        assert_eq!(answers[2]["id"], 2);
+        assert!(answers[3].get("id").is_none(), "{}", answers[3]);
         let codes: Vec<&Value> = answers.iter().map(|answer| &answer["error"]["code"]).collect();
         assert_eq!(
             codes,
