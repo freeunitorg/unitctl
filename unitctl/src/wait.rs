@@ -256,7 +256,12 @@ fn wait_for_unavailable_unix_socket() {
 
 #[test]
 fn wait_for_unavailable_tcp_socket() {
-    let control_socket = ControlSocket::try_from("http://127.0.0.1:9783456");
+    // A port that was free a moment ago: the connection is refused.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+        .port();
+    let control_socket = ControlSocket::try_from(format!("http://127.0.0.1:{}", port));
     let cli = UnitCtl {
         control_socket_addresses: Some(vec![control_socket.unwrap()]),
         wait_time_seconds: Some(1u8),

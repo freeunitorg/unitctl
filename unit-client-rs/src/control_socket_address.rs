@@ -303,6 +303,31 @@ impl ControlSocket {
                 control_socket_address: address,
             })?;
         let authority = parsed_uri.authority().expect("Authority should not be None");
+        let refuse = |message: &str| UnitClientError::TcpSocketAddressParseError {
+            message: message.to_string(),
+            control_socket_address: http_address.clone(),
+        };
+        // The http crate reads a port it cannot parse, such as 99999, as no
+        // port at all, which would become port 80 below.
+        let port_text = authority
+            .as_str()
+            .rsplit_once(':')
+            .map(|(_, port)| port)
+            .filter(|port| !port.contains(']'));
+        if port_text.is_some() && authority.port_u16().is_none() {
+            return Err(refuse("the port is not a number from 1 to 65535"));
+        }
+        if authority.port_u16() == Some(0) {
+            return Err(refuse("the port is not a number from 1 to 65535"));
+        }
+        if authority.as_str().contains('@') {
+            return Err(refuse("a control address takes no user name or password"));
+        }
+        // unitctl sends its own request paths; a prefix such as
+        // http://host:8080/unit would be dropped without a word.
+        if !matches!(parsed_uri.path(), "" | "/") || parsed_uri.query().is_some() {
+            return Err(refuse("a control address takes no path or query"));
+        }
         let expected_port = if is_https { HTTPS.port() } else { HTTP.port() };
         let normalized_authority = match authority.port_u16() {
             Some(_) => authority.to_owned(),
@@ -369,7 +394,7 @@ impl ControlSocket {
         /* Sockets on Windows are not supported, so there is no need to check
          * if the socket address is a valid path, so we can do this shortcut
          * here to see if a path was specified without a unix: prefix. */
-        if buf.starts_with(MAIN_SEPARATOR) {
+        if buf.starts_with(MAIN_SEPARATOR) || buf.starts_with("./") || buf.starts_with("../") {
             let path = PathBuf::from(buf);
             return Ok(UnixLocalSocket(path));
         }
@@ -552,6 +577,43 @@ mod tests {
             assert!(!control_socket.is_local_socket(), "Not parsed as a local socket");
             if let Err(e) = control_socket.validate() {
                 panic!("Socket should be valid: {}", e);
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_addresses_it_would_change() {
+        for (address, reason) in [
+            ("127.0.0.1:99999", "the port is not a number from 1 to 65535"),
+            ("127.0.0.1:0", "the port is not a number from 1 to 65535"),
+            ("http://[::1]:70000", "the port is not a number from 1 to 65535"),
+            ("localhost:http", "the port is not a number from 1 to 65535"),
+            (
+                "http://user:secret@127.0.0.1:8080",
+                "a control address takes no user name or password",
+            ),
+            ("http://127.0.0.1:8080/unit", "a control address takes no path or query"),
+            ("http://127.0.0.1:8080/?a=b", "a control address takes no path or query"),
+        ] {
+            match ControlSocket::parse_address(address) {
+                Err(UnitClientError::TcpSocketAddressParseError { message, .. }) => {
+                    assert_eq!(message, reason, "{}", address)
+                }
+                other => panic!("{} should be refused, got {:?}", address, other.map(|s| s.to_string())),
+            }
+        }
+    }
+
+    #[test]
+    fn a_relative_path_is_a_unix_socket() {
+        for address in ["./control.sock", "../run/control.sock"] {
+            match ControlSocket::parse_address(address) {
+                Ok(UnixLocalSocket(path)) => assert_eq!(path, PathBuf::from(address)),
+                other => panic!(
+                    "{} should be a Unix socket, got {:?}",
+                    address,
+                    other.map(|s| s.to_string())
+                ),
             }
         }
     }

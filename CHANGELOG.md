@@ -72,6 +72,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the same name is deleted. A bad file used to leave the server without
   that bundle.
 - `import` counted skipped and failed files as imported, and exited 0.
+- A control address with a port that is not a number from 1 to 65535, such as
+  `127.0.0.1:99999`, is refused. It used to connect to port 80. An address
+  with a path, a query or a user name is refused too: unitctl dropped them
+  without a word.
+- `-s ./control.sock` and `-s ../control.sock` are Unix sockets. They used to
+  become `http://.:80/`.
 - `export` no longer panics when the file cannot be created, or when the
   reader of `export -f -` closes the pipe early (that one is not an error).
 - A file name with a space or a slash in `import` is percent-encoded in the
