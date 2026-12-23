@@ -35,6 +35,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `execute` path that is not a valid URI path, such as one with a space, is
   an "HTTP error" instead of a panic.
 
+### Added
+- `status` uses the read-only status socket of a discovered unitd that was
+  started with `--status ADDRESS` (FreeUnit 1.38), and waits on it. Without
+  one, as on FreeUnit 1.37, it uses the control socket as before. Addresses
+  given with `-s` are used as they are.
+- `instances` shows the status socket of a unitd that has one, and the control
+  socket of a unitd started with `--control none` as "none". A command that
+  needs the control API then exits with code 12 and names the status socket,
+  instead of trying a build-time default socket that unitd did not open.
+
 ### Fixed
 - A control socket in the abstract namespace (`unix:@name`) is reached.
   unitctl used to look for a file named `@name` and reported that the socket

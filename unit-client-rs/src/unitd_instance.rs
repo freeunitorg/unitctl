@@ -12,6 +12,9 @@ use crate::unitd_configure_options::UnitdConfigureOptions;
 use crate::unitd_process::UnitdProcess;
 
 pub const UNITD_PATH_ENV_KEY: &str = "UNITD_PATH";
+
+/// "unitd --control none" (FreeUnit 1.38) runs without a control API.
+const CONTROL_NONE: &str = "none";
 pub const UNITD_BINARY_NAMES: [&str; 2] = ["unitd", "unitd-debug"];
 
 #[derive(Debug)]
@@ -26,8 +29,8 @@ impl Serialize for UnitdInstance {
     where
         S: Serializer,
     {
-        // 11 = fields to serialize
-        let mut state = serializer.serialize_map(Some(11))?;
+        // 12 = fields to serialize
+        let mut state = serializer.serialize_map(Some(12))?;
         let runtime_flags = self
             .process
             .cmd()
@@ -39,6 +42,7 @@ impl Serialize for UnitdInstance {
         state.serialize_entry("process", &self.process)?;
         state.serialize_entry("version", &self.version())?;
         state.serialize_entry("control_socket", &self.control_api_socket_address())?;
+        state.serialize_entry("status_socket", &self.status_socket_address())?;
         state.serialize_entry("log_path", &self.log_path())?;
         state.serialize_entry("pid_path", &self.pid_path())?;
         state.serialize_entry("modules_directory", &self.modules_directory())?;
@@ -190,11 +194,29 @@ impl UnitdInstance {
             .or_else(|| self.configure_options.to_owned().and_then(read_opts))
     }
 
+    /// The control socket.  None when unitd runs with "--control none": the
+    /// build-time default is not used then, because unitd opened no socket.
     pub fn control_api_socket_address(&self) -> Option<String> {
         self.flag_or_default_option(
             |flags| flags.control_api_socket_address(),
             |opts| opts.default_control_api_socket_address(),
         )
+        .filter(|address| address != CONTROL_NONE)
+    }
+
+    /// True when unitd runs with "--control none".
+    pub fn control_api_disabled(&self) -> bool {
+        self.process
+            .cmd()
+            .and_then(|cmd| cmd.flags)
+            .and_then(|flags| flags.control_api_socket_address())
+            .is_some_and(|address| address == CONTROL_NONE)
+    }
+
+    /// The read-only status socket.  It has no build-time default: unitd
+    /// opens one only when "--status" is given.
+    pub fn status_socket_address(&self) -> Option<String> {
+        self.process.cmd()?.flags?.status_socket_address()
     }
 
     pub fn pid_path(&self) -> Option<Box<Path>> {
@@ -247,7 +269,11 @@ impl fmt::Display for UnitdInstance {
             .as_ref()
             .map(|p| p.to_string_lossy().into())
             .unwrap_or_else(|| UNKNOWN.into());
-        let socket_address = self.control_api_socket_address().unwrap_or_else(|| UNKNOWN.to_string());
+        let socket_address = match self.control_api_socket_address() {
+            Some(address) => address,
+            None if self.control_api_disabled() => "none (--control none)".to_string(),
+            None => UNKNOWN.to_string(),
+        };
         let child_pids = self
             .process
             .child_pids
@@ -277,6 +303,9 @@ impl fmt::Display for UnitdInstance {
         }
 
         writeln!(f, "  API control unix socket: {}", socket_address)?;
+        if let Some(status_socket) = self.status_socket_address() {
+            writeln!(f, "  API status socket (read-only): {}", status_socket)?;
+        }
         writeln!(f, "  Child processes ids: {}", child_pids)?;
         writeln!(f, "  Runtime flags: {}", runtime_flags)?;
         writeln!(f, "  Configure options: {}", configure_flags)?;
@@ -369,6 +398,52 @@ mod tests {
             effective_user: None,
             container: None,
         }
+    }
+
+    fn instance_with_title(title: &str) -> UnitdInstance {
+        let mut rng: StdRng = SeedableRng::from_seed(SEED);
+        let mut process = mock_process(&mut rng, "unitd", Some("/usr/sbin/unitd".to_string()));
+        process.all_cmds = vec![title.to_string()];
+        UnitdInstance {
+            process,
+            configure_options: None,
+            errors: vec![],
+        }
+    }
+
+    #[test]
+    fn control_none_means_no_control_socket() {
+        let instance = instance_with_title(
+            "unit: main v1.38.0 [/usr/sbin/unitd --no-daemon --control none --status 127.0.0.1:9090]",
+        );
+        assert_eq!(instance.control_api_socket_address(), None);
+        assert!(instance.control_api_disabled());
+        assert_eq!(instance.status_socket_address().as_deref(), Some("127.0.0.1:9090"));
+
+        let shown = instance.to_string();
+        assert!(
+            shown.contains("API control unix socket: none (--control none)"),
+            "{}",
+            shown
+        );
+        assert!(
+            shown.contains("API status socket (read-only): 127.0.0.1:9090"),
+            "{}",
+            shown
+        );
+    }
+
+    #[test]
+    fn an_instance_without_status_flag_shows_no_status_socket() {
+        let instance =
+            instance_with_title("unit: main v1.37.3 [/usr/sbin/unitd --control unix:/run/unit/control.sock]");
+        assert_eq!(
+            instance.control_api_socket_address().as_deref(),
+            Some("unix:/run/unit/control.sock")
+        );
+        assert!(!instance.control_api_disabled());
+        assert_eq!(instance.status_socket_address(), None);
+        assert!(!instance.to_string().contains("status socket"));
     }
 
     #[test]

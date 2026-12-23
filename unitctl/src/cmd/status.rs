@@ -4,7 +4,7 @@ use crate::{eprint_error, OutputFormat, UnitctlError};
 use unit_client_rs::unit_client::UnitClient;
 
 pub fn cmd(cli: &UnitCtl, output_format: OutputFormat) -> Result<(), UnitctlError> {
-    let socks = wait::wait_for_sockets(cli)?;
+    let socks = wait::wait_for_status_sockets(cli)?;
     let clients = socks.iter().map(|sock| UnitClient::new(sock.clone()));
 
     for client in clients {

@@ -214,6 +214,12 @@ $ unitctl -s '127.0.0.1:8001' -s /var/run/control.unit.sock listeners
 Unitctl can query the control API to provide the status of the running
 Unit daemon.
 
+When unitd was started with a read-only status socket (`unitd --status
+ADDRESS`, FreeUnit 1.38), a discovered instance is asked through that socket,
+which serves only `GET /status` and `GET /metrics`. This also works for a unitd
+started with `--control none`. Without a status socket the control socket is
+used, as with FreeUnit 1.37.
+
 ```
 $ unitctl status -t json
 No socket path provided - attempting to detect from running instance

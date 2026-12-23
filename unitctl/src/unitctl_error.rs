@@ -27,6 +27,8 @@ custom_error! {pub UnitctlError
     MultipleUnitInstancesError {
         suggestion: String} = "Multiple unit instances found: {suggestion}",
     NoSocketPathError = "Unable to detect socket path from running instance",
+    ControlApiDisabledError {
+        status_socket: String } = "The running instance has no control API (unitd --control none). Only `unitctl status` works, through its read-only status socket {status_socket}",
     NoInputFileError = "No input file specified when required",
     UiServerError { message: String } = "UI server error: {message}",
     UnitClientError { source: UnitClientError } = "Unit client error: {source}",
@@ -49,7 +51,7 @@ impl UnitctlError {
         match self {
             UnitctlError::NoUnitInstancesError => 10,
             UnitctlError::MultipleUnitInstancesError { .. } => 11,
-            UnitctlError::NoSocketPathError => 12,
+            UnitctlError::NoSocketPathError | UnitctlError::ControlApiDisabledError { .. } => 12,
             UnitctlError::UnitClientError { .. } => 13,
             UnitctlError::WaitTimeoutError => 14,
             _ => 99,
@@ -86,6 +88,9 @@ pub fn eprint_error(error: &UnitctlError) {
         }
         UnitctlError::NoSocketPathError => {
             eprintln!("Unable to detect socket path from running instance");
+        }
+        UnitctlError::ControlApiDisabledError { .. } => {
+            eprintln!("{}", error);
         }
         UnitctlError::UnitClientError { source } => match source {
             UnitClientError::SocketPermissionsError { .. } => {

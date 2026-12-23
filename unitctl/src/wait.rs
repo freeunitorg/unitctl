@@ -5,14 +5,40 @@ use unit_client_rs::control_socket_address::ControlSocket;
 use unit_client_rs::unit_client::{UnitClient, UnitClientError};
 use unit_client_rs::unitd_instance::UnitdInstance;
 
-/// Waits for a socket to become available. Availability is tested by attempting to access the
-/// status endpoint via the control socket. When socket is available, ControlSocket instance
-/// is returned.
+/// What a command needs from the server it talks to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocketUse {
+    /// The control API: reading or changing the configuration.
+    Control,
+    /// Only GET /status.  The read-only status socket of FreeUnit 1.38
+    /// ("unitd --status ADDRESS") serves it, so a discovered status socket is
+    /// preferred: it cannot change anything, and it is there when unitd runs
+    /// with "--control none".  Without one, as on 1.37, the control socket
+    /// serves it.
+    Status,
+}
+
+/// Waits for the control socket of each server to become available, as
+/// wait_for_sockets_for() says.
 pub fn wait_for_sockets(cli: &UnitCtl) -> Result<Vec<ControlSocket>, UnitctlError> {
+    wait_for_sockets_for(cli, SocketUse::Control)
+}
+
+/// Waits for a socket that serves GET /status: the status socket of a
+/// discovered unitd when it has one, else its control socket.
+pub fn wait_for_status_sockets(cli: &UnitCtl) -> Result<Vec<ControlSocket>, UnitctlError> {
+    wait_for_sockets_for(cli, SocketUse::Status)
+}
+
+/// Waits for a socket to become available. Availability is tested by attempting to access the
+/// status endpoint through the socket. When socket is available, ControlSocket instance
+/// is returned.  The addresses given with -s are used as they are; without
+/// them the one running unitd is found and `socket_use` picks its socket.
+pub fn wait_for_sockets_for(cli: &UnitCtl, socket_use: SocketUse) -> Result<Vec<ControlSocket>, UnitctlError> {
     let socks: Vec<ControlSocket>;
     match &cli.control_socket_addresses {
         None => {
-            socks = vec![find_socket_address_from_instance()?];
+            socks = vec![find_socket_address_from_instance(socket_use)?];
         }
         Some(s) => socks = s.clone(),
     }
@@ -92,7 +118,7 @@ pub fn wait_for_sockets(cli: &UnitCtl) -> Result<Vec<ControlSocket>, UnitctlErro
     return Ok(mapped);
 }
 
-fn find_socket_address_from_instance() -> Result<ControlSocket, UnitctlError> {
+fn find_socket_address_from_instance(socket_use: SocketUse) -> Result<ControlSocket, UnitctlError> {
     let instances = UnitdInstance::running_unitd_instances();
     if instances.is_empty() {
         return Err(UnitctlError::NoUnitInstancesError);
@@ -105,9 +131,79 @@ fn find_socket_address_from_instance() -> Result<ControlSocket, UnitctlError> {
     }
 
     let instance = instances.first().unwrap();
-    match instance.control_api_socket_address() {
-        Some(path) => Ok(ControlSocket::try_from(path).unwrap()),
-        None => Err(UnitctlError::NoSocketPathError),
+    choose_socket(
+        instance.control_api_socket_address(),
+        instance.status_socket_address(),
+        socket_use,
+    )
+}
+
+/// Picks the socket of one unitd for `socket_use` from its control socket
+/// and its status socket, either of which can be missing.
+fn choose_socket(
+    control: Option<String>,
+    status: Option<String>,
+    socket_use: SocketUse,
+) -> Result<ControlSocket, UnitctlError> {
+    let parse = |address: String| {
+        ControlSocket::try_from(address).map_err(|error| UnitctlError::ControlSocketError {
+            kind: ControlSocketErrorKind::Parse,
+            message: error.to_string(),
+        })
+    };
+
+    match (socket_use, control, status) {
+        (SocketUse::Status, _, Some(status)) => parse(status),
+        (_, Some(control), _) => parse(control),
+        (SocketUse::Control, None, Some(status)) => {
+            Err(UnitctlError::ControlApiDisabledError { status_socket: status })
+        }
+        (_, None, None) => Err(UnitctlError::NoSocketPathError),
+    }
+}
+
+#[test]
+fn status_prefers_the_status_socket() {
+    let socket = choose_socket(
+        Some("unix:/run/unit/control.sock".to_string()),
+        Some("127.0.0.1:9090".to_string()),
+        SocketUse::Status,
+    )
+    .expect("a socket");
+    assert_eq!(socket.to_string(), "http://127.0.0.1:9090/");
+}
+
+#[test]
+fn status_falls_back_to_the_control_socket() {
+    // FreeUnit 1.37 has no status socket.
+    let socket =
+        choose_socket(Some("unix:/run/unit/control.sock".to_string()), None, SocketUse::Status).expect("a socket");
+    assert_eq!(socket.to_string(), "unix:/run/unit/control.sock");
+}
+
+#[test]
+fn the_control_api_never_goes_to_the_status_socket() {
+    let socket = choose_socket(
+        Some("unix:/run/unit/control.sock".to_string()),
+        Some("127.0.0.1:9090".to_string()),
+        SocketUse::Control,
+    )
+    .expect("a socket");
+    assert_eq!(socket.to_string(), "unix:/run/unit/control.sock");
+
+    match choose_socket(None, Some("127.0.0.1:9090".to_string()), SocketUse::Control) {
+        Err(UnitctlError::ControlApiDisabledError { status_socket }) => assert_eq!(status_socket, "127.0.0.1:9090"),
+        other => panic!("expected ControlApiDisabledError, got {:?}", other),
+    }
+}
+
+#[test]
+fn no_socket_at_all_is_no_socket_path() {
+    for socket_use in [SocketUse::Control, SocketUse::Status] {
+        assert!(matches!(
+            choose_socket(None, None, socket_use),
+            Err(UnitctlError::NoSocketPathError)
+        ));
     }
 }
 
