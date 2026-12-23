@@ -100,6 +100,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/opt/unitd`.
 - `instances` names the control socket "API control socket"; it said "unix
   socket" for a TCP address too.
+- `edit` runs `$VISUAL`, then `$EDITOR`, through the shell, as git does: an
+  editor with arguments such as `code --wait` works, and BusyBox `vi` on
+  Alpine is no longer run as `busybox FILE` ("applet not found"). `$EDITOR`
+  used to come before `$VISUAL`, and the `which` crate is gone.
 - `export` no longer panics when the file cannot be created, or when the
   reader of `export -f -` closes the pipe early (that one is not an error).
 - A file name with a space or a slash in `import` is percent-encoded in the

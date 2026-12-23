@@ -29,7 +29,6 @@ rustls-pki-types = { version = "1.15", features = ["std"] }
 unit-client-rs = { path = "../unit-client-rs", default-features = false }
 colored_json = "5.0.0"
 tempfile = "3.8"
-which = "8.0.2"
 walkdir = "2.4"
 tar = "0.4.41"
 

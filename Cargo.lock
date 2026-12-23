@@ -802,7 +802,6 @@ dependencies = [
  "tempfile",
  "unit-client-rs",
  "walkdir",
- "which",
 ]
 
 [[package]]

@@ -270,8 +270,10 @@ $ unitctl -s '127.0.0.1:8001' -s /var/run/control.unit.sock execute ...
 Unitctl can fetch the configuration from a running instance of Unit and
 load it in any number of preconfigured editors on your command line.
 
-Unitctl will try to use whatever editor is configured with the `EDITOR`
-environment variable, but will default to vim, emacs, nano, vi, or pico.
+Unitctl runs the editor named by `VISUAL`, or else by `EDITOR`, through the
+shell, so a value with arguments such as `code --wait` works. Without either
+it takes the first of `sensible-editor`, `editor`, `vim`, `nano`, `nvim`,
+`vi`, `pico` and `emacs` found in `PATH`.
 
 ```
 $ unitctl edit
