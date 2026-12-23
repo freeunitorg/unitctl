@@ -1,11 +1,16 @@
 [package]
 name = "unit-client-rs"
-version = "1.37.3"
-authors = ["Elijah Zupancic"]
+description = "Client for the control API of FreeUnit (ex NGINX Unit): finds running unitd and talks to it over Unix and TCP sockets, synchronously"
+version = "2.0.0"
+authors = ["Elijah Zupancic", "FreeUnit contributors"]
 edition = "2021"
 rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/freeunitorg/unitctl"
+homepage = "https://github.com/freeunitorg/unitctl"
+readme = "README.md"
+keywords = ["freeunit", "nginx-unit", "application-server", "control-api"]
+categories = ["api-bindings", "web-programming::http-client"]
 
 [lib]
 name = "unit_client_rs"
@@ -30,8 +35,6 @@ serde = { version = "1.0", features = ["derive"] }
 # wrongly.  It also keeps the server's member order in what unitctl prints.
 serde_json = { version = "1.0", features = ["preserve_order"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "user"] }
-hex = "0.4"
-which = "8.0"
 
 rustls = { version = "0.23.5", optional = true }
 # The roots for "https://": the system's, or the webpki roots if the system

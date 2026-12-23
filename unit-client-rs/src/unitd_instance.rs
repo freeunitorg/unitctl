@@ -2,16 +2,20 @@ use crate::unit_client::UnitClientError;
 use crate::unitd_docker::UnitdContainer;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
-use std::error::Error as StdError;
+
+use std::fmt;
 use std::path::{Path, PathBuf};
-use std::{fmt, io};
-use which::which;
 
 use crate::runtime_flags::RuntimeFlags;
 use crate::unitd_configure_options::UnitdConfigureOptions;
 use crate::unitd_process::UnitdProcess;
 
+/// A unitd binary for the tests that run one; they are skipped without it.
+#[cfg(test)]
 pub const UNITD_PATH_ENV_KEY: &str = "UNITD_PATH";
+
+/// "unitd --control none" (FreeUnit 1.38) runs without a control API.
+const CONTROL_NONE: &str = "none";
 pub const UNITD_BINARY_NAMES: [&str; 2] = ["unitd", "unitd-debug"];
 
 #[derive(Debug)]
@@ -26,8 +30,8 @@ impl Serialize for UnitdInstance {
     where
         S: Serializer,
     {
-        // 11 = fields to serialize
-        let mut state = serializer.serialize_map(Some(11))?;
+        // 12 = fields to serialize
+        let mut state = serializer.serialize_map(Some(12))?;
         let runtime_flags = self
             .process
             .cmd()
@@ -39,6 +43,7 @@ impl Serialize for UnitdInstance {
         state.serialize_entry("process", &self.process)?;
         state.serialize_entry("version", &self.version())?;
         state.serialize_entry("control_socket", &self.control_api_socket_address())?;
+        state.serialize_entry("status_socket", &self.status_socket_address())?;
         state.serialize_entry("log_path", &self.log_path())?;
         state.serialize_entry("pid_path", &self.pid_path())?;
         state.serialize_entry("modules_directory", &self.modules_directory())?;
@@ -54,8 +59,10 @@ impl Serialize for UnitdInstance {
 }
 
 impl UnitdInstance {
+    /// The running unitd main processes and containers, ordered by pid so a
+    /// list of them reads the same each time.
     pub fn running_unitd_instances() -> Vec<UnitdInstance> {
-        Self::collect_unitd_processes(
+        let mut instances = Self::collect_unitd_processes(
             UnitdProcess::find_unitd_processes()
                 .into_iter()
                 .chain(
@@ -65,7 +72,9 @@ impl UnitdInstance {
                         .collect::<Vec<_>>(),
                 )
                 .collect(),
-        )
+        );
+        instances.sort_by_key(|instance| instance.process.process_id);
+        instances
     }
 
     /// Find all running unitd processes and convert them into UnitdInstances and filter
@@ -171,6 +180,32 @@ impl UnitdInstance {
             .collect()
     }
 
+    /// One line that tells this unitd from another: pid, version, owner,
+    /// sockets and container.  Used when unitctl asks which one to use.
+    pub fn summary(&self) -> String {
+        let mut line = format!("pid {}", self.process.process_id);
+        if let Some(version) = self.version() {
+            line.push_str(&format!(", unitd {}", version));
+        }
+        if let Some(user) = &self.process.user {
+            line.push_str(&format!(", user {}", user.name));
+        }
+        match self.control_api_socket_address() {
+            Some(control) => line.push_str(&format!(", control {}", control)),
+            None if self.control_api_disabled() => line.push_str(", control none"),
+            None => line.push_str(", control unknown"),
+        }
+        if let Some(status) = self.status_socket_address() {
+            line.push_str(&format!(", status {}", status));
+        }
+        if let Some(id) = self.process.container.as_ref().and_then(|c| c.container_id.as_ref()) {
+            line.push_str(&format!(", container {}", id.chars().take(12).collect::<String>()));
+        }
+        // A process title is local text that anyone who starts a process
+        // writes; keep terminal controls out of it.
+        line.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
+    }
+
     fn version(&self) -> Option<String> {
         match self.process.cmd()?.version {
             Some(version) => Some(version),
@@ -190,11 +225,29 @@ impl UnitdInstance {
             .or_else(|| self.configure_options.to_owned().and_then(read_opts))
     }
 
+    /// The control socket.  None when unitd runs with "--control none": the
+    /// build-time default is not used then, because unitd opened no socket.
     pub fn control_api_socket_address(&self) -> Option<String> {
         self.flag_or_default_option(
             |flags| flags.control_api_socket_address(),
             |opts| opts.default_control_api_socket_address(),
         )
+        .filter(|address| address != CONTROL_NONE)
+    }
+
+    /// True when unitd runs with "--control none".
+    pub fn control_api_disabled(&self) -> bool {
+        self.process
+            .cmd()
+            .and_then(|cmd| cmd.flags)
+            .and_then(|flags| flags.control_api_socket_address())
+            .is_some_and(|address| address == CONTROL_NONE)
+    }
+
+    /// The read-only status socket.  It has no build-time default: unitd
+    /// opens one only when "--status" is given.
+    pub fn status_socket_address(&self) -> Option<String> {
+        self.process.cmd()?.flags?.status_socket_address()
     }
 
     pub fn pid_path(&self) -> Option<Box<Path>> {
@@ -247,7 +300,11 @@ impl fmt::Display for UnitdInstance {
             .as_ref()
             .map(|p| p.to_string_lossy().into())
             .unwrap_or_else(|| UNKNOWN.into());
-        let socket_address = self.control_api_socket_address().unwrap_or_else(|| UNKNOWN.to_string());
+        let socket_address = match self.control_api_socket_address() {
+            Some(address) => address,
+            None if self.control_api_disabled() => "none (--control none)".to_string(),
+            None => UNKNOWN.to_string(),
+        };
         let child_pids = self
             .process
             .child_pids
@@ -276,7 +333,10 @@ impl fmt::Display for UnitdInstance {
             writeln!(f, "{}", UNKNOWN)?;
         }
 
-        writeln!(f, "  API control unix socket: {}", socket_address)?;
+        writeln!(f, "  API control socket: {}", socket_address)?;
+        if let Some(status_socket) = self.status_socket_address() {
+            writeln!(f, "  API status socket (read-only): {}", status_socket)?;
+        }
         writeln!(f, "  Child processes ids: {}", child_pids)?;
         writeln!(f, "  Runtime flags: {}", runtime_flags)?;
         writeln!(f, "  Configure options: {}", configure_flags)?;
@@ -301,33 +361,6 @@ impl fmt::Display for UnitdInstance {
         }
 
         Ok(())
-    }
-}
-
-pub fn find_executable_path(specific_path: Result<String, Box<dyn StdError>>) -> Result<PathBuf, Box<dyn StdError>> {
-    fn find_unitd_in_system_path() -> Vec<PathBuf> {
-        UNITD_BINARY_NAMES
-            .iter()
-            .map(which)
-            .filter_map(Result::ok)
-            .collect::<Vec<PathBuf>>()
-    }
-
-    match specific_path {
-        Ok(path) => Ok(PathBuf::from(path)),
-        Err(_) => {
-            let unitd_paths = find_unitd_in_system_path();
-            if unitd_paths.is_empty() {
-                let err_msg = format!(
-                    "Could not find unitd in system path or in UNITD_PATH environment variable. Searched for: {:?}",
-                    UNITD_BINARY_NAMES
-                );
-                let err = io::Error::new(io::ErrorKind::NotFound, err_msg);
-                Err(Box::from(err))
-            } else {
-                Ok(unitd_paths[0].clone())
-            }
-        }
     }
 }
 
@@ -361,7 +394,6 @@ mod tests {
             process_id: rng.next_u32() as u64,
             binary_name: binary_name.into(),
             executable_path: executable_path.map(|p| Box::from(Path::new(&p))),
-            environ: vec![],
             all_cmds: vec![],
             working_dir: Some(Box::from(Path::new("/opt/unit"))),
             child_pids: vec![],
@@ -371,15 +403,74 @@ mod tests {
         }
     }
 
+    fn instance_with_title(title: &str) -> UnitdInstance {
+        let mut rng: StdRng = SeedableRng::from_seed(SEED);
+        let mut process = mock_process(&mut rng, "unitd", Some("/usr/sbin/unitd".to_string()));
+        process.all_cmds = vec![title.to_string()];
+        UnitdInstance {
+            process,
+            configure_options: None,
+            errors: vec![],
+        }
+    }
+
+    #[test]
+    fn control_none_means_no_control_socket() {
+        let instance = instance_with_title(
+            "unit: main v1.38.0 [/usr/sbin/unitd --no-daemon --control none --status 127.0.0.1:9090]",
+        );
+        assert_eq!(instance.control_api_socket_address(), None);
+        assert!(instance.control_api_disabled());
+        assert_eq!(instance.status_socket_address().as_deref(), Some("127.0.0.1:9090"));
+
+        let shown = instance.to_string();
+        assert!(shown.contains("API control socket: none (--control none)"), "{}", shown);
+        assert!(
+            shown.contains("API status socket (read-only): 127.0.0.1:9090"),
+            "{}",
+            shown
+        );
+    }
+
+    #[test]
+    fn summary_names_the_sockets_and_drops_terminal_controls() {
+        let instance = instance_with_title(
+            "unit: main v1.38.0 [/usr/sbin/unitd --control unix:/run/u\x1b[2J.sock --status 127.0.0.1:9090]",
+        );
+        let summary = instance.summary();
+        assert!(
+            summary.starts_with(&format!("pid {}, unitd 1.38.0", instance.process.process_id)),
+            "{}",
+            summary
+        );
+        assert!(
+            summary.contains(", control unix:/run/u?[2J.sock, status 127.0.0.1:9090"),
+            "{}",
+            summary
+        );
+
+        let instance = instance_with_title("unit: main v1.38.0 [/usr/sbin/unitd --control none]");
+        assert!(instance.summary().ends_with(", control none"), "{}", instance.summary());
+    }
+
+    #[test]
+    fn an_instance_without_status_flag_shows_no_status_socket() {
+        let instance =
+            instance_with_title("unit: main v1.37.3 [/usr/sbin/unitd --control unix:/run/unit/control.sock]");
+        assert_eq!(
+            instance.control_api_socket_address().as_deref(),
+            Some("unix:/run/unit/control.sock")
+        );
+        assert!(!instance.control_api_disabled());
+        assert_eq!(instance.status_socket_address(), None);
+        assert!(!instance.to_string().contains("status socket"));
+    }
+
     #[test]
     fn will_list_without_errors_valid_processes() {
-        let specific_path = std::env::var(UNITD_PATH_ENV_KEY).map_err(|error| Box::new(error) as Box<dyn StdError>);
-        let binding = match find_executable_path(specific_path) {
-            Ok(path) => path,
-            Err(error) => {
-                eprintln!("Could not find unitd executable path: {} - skipping test", error);
-                return;
-            }
+        let Some(binding) = std::env::var_os(UNITD_PATH_ENV_KEY).map(PathBuf::from) else {
+            eprintln!("{} names no unitd binary - skipping test", UNITD_PATH_ENV_KEY);
+            return;
         };
         let binary_name = binding
             .file_name()

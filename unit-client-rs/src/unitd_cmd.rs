@@ -54,13 +54,16 @@ impl UnitdCmd {
             return None;
         }
 
-        let split = cmd.splitn(2, binary_name).collect::<Vec<&str>>();
-        if split.is_empty() {
-            return None;
-        }
+        // The binary is the first word that ends with "/unitd" or is
+        // "unitd": "/opt/unitd-1.38/sbin/unitd" holds the name earlier, in a
+        // directory name.
+        let end = cmd.match_indices(binary_name).map(|(start, _)| start).find(|&start| {
+            let before = &cmd[..start];
+            let after = &cmd[start + binary_name.len()..];
+            (before.is_empty() || before.ends_with('/')) && (after.is_empty() || after.starts_with(' '))
+        })? + binary_name.len();
 
-        let path = format!("{}{}", split[0], binary_name);
-        Some(PathBuf::from(path).into_boxed_path())
+        Some(PathBuf::from(&cmd[..end]).into_boxed_path())
     }
 
     fn parse_runtime_flags_from_cmd<S>(full_cmd: S) -> Option<RuntimeFlags>
@@ -84,5 +87,32 @@ impl UnitdCmd {
             .find("--")
             .map(|index| cmd[index..].to_string())
             .map(RuntimeFlags::new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path(title: &str) -> Option<PathBuf> {
+        UnitdCmd::new(title, "unitd")
+            .expect("a title")
+            .process_executable_path
+            .map(PathBuf::from)
+    }
+
+    #[test]
+    fn the_binary_is_the_word_that_ends_with_its_name() {
+        assert_eq!(
+            path("unit: main v1.37.3 [/usr/sbin/unitd --no-daemon]"),
+            Some(PathBuf::from("/usr/sbin/unitd"))
+        );
+        // The name in a directory name came first and cut the path there.
+        assert_eq!(
+            path("unit: main v1.38.0 [/opt/unitd-1.38/sbin/unitd --control none]"),
+            Some(PathBuf::from("/opt/unitd-1.38/sbin/unitd"))
+        );
+        assert_eq!(path("unit: main v1.38.0 [unitd]"), Some(PathBuf::from("unitd")));
+        assert_eq!(path("unit: main v1.38.0 [/usr/sbin/unitd-debug --x]"), None);
     }
 }

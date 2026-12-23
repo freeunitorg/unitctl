@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::fmt::Debug;
 use std::io;
@@ -6,7 +5,6 @@ use std::time::Duration;
 
 use custom_error::custom_error;
 use http::uri::PathAndQuery;
-use serde::{Deserialize, Serialize};
 
 use crate::control_socket_address::ControlSocket;
 use crate::http1;
@@ -16,8 +14,6 @@ use crate::transport;
 const USER_AGENT: &str = concat!("Unit CLI/", env!("CARGO_PKG_VERSION"), "/rust");
 
 custom_error! {pub UnitClientError
-    JsonError { source: serde_json::Error,
-                path: String} = "JSON error [path={path}]: {source}",
     UnparseableBodyError { source: serde_json::Error,
                            path: String,
                            body: String} = "JSON error [path={path}]: {source}\n{body}",
@@ -28,7 +24,7 @@ custom_error! {pub UnitClientError
                     control_socket_address: String,
                     path: String} = "Body read error [control_socket_address={control_socket_address}, path={path}]: {source}",
     HttpRequestError { source: http::Error,
-                       path: String} = "HTTP error [path={path}]",
+                       path: String} = "HTTP error [path={path}]: {source}",
     HttpResponseError { status: http::StatusCode,
                         path: String,
                         body: String} = "HTTP response error [path={path}, status={status}]:\n{body}",
@@ -38,7 +34,7 @@ custom_error! {pub UnitClientError
                                 detail: String,
                                 location: String,
                                 suggestion: String} = "HTTP response error [path={path}, status={status}]:\n  Error: {error}\n  Detail: {detail}{location}{suggestion}",
-    IoError { source: io::Error, socket: String } = "IO error [socket={socket}]",
+    IoError { source: io::Error, socket: String } = "IO error [socket={socket}]: {source}",
     UnixSocketAddressError {
         source: io::Error,
         control_socket_address: String
@@ -100,7 +96,7 @@ pub struct UnitClient {
 /// unreserved characters is encoded, so an application name with a space,
 /// a slash or a byte that is not ASCII still makes a valid URI, and it stays
 /// one segment.  Unit decodes the path before it looks the name up.
-fn encode_path_segment(segment: &str) -> String {
+pub fn encode_path_segment(segment: &str) -> String {
     let mut encoded = String::with_capacity(segment.len());
 
     for byte in segment.bytes() {
@@ -252,7 +248,7 @@ impl UnitClient {
         }
 
         let host = self.host();
-        http1::write_request(
+        let written = http1::write_request(
             &mut connection,
             &http1::Request {
                 method,
@@ -261,20 +257,39 @@ impl UnitClient {
                 headers: &headers,
                 body,
             },
-        )
-        .map_err(communication_error)?;
+        );
 
-        let response = http1::read_response(connection, method).map_err(communication_error)?;
+        // A server can answer before it has read the whole body, a 413 for
+        // one, and close the connection; the write then fails.  Its answer
+        // says more than "Connection reset by peer", so it is read first,
+        // and the write error is reported only when there is none.
+        let response = match (written, http1::read_response(connection, method)) {
+            (_, Ok(response)) => response,
+            (Err(error), Err(_)) | (Ok(()), Err(error)) => return Err(communication_error(error)),
+        };
         let status = http::StatusCode::from_u16(response.status)
             .map_err(|error| communication_error(io::Error::new(io::ErrorKind::InvalidData, error)))?;
         let length_hint = response.content_length().unwrap_or_default();
-        let body_bytes = response
-            .into_body_bytes(usize::try_from(length_hint).unwrap_or(usize::MAX))
-            .map_err(|error| UnitClientError::BodyReadError {
-                source: self.name_timeout(error),
-                control_socket_address: self.control_socket.to_string(),
-                path: path.to_string(),
-            })?;
+        let body_bytes = match response.into_body_bytes(usize::try_from(length_hint).unwrap_or(usize::MAX)) {
+            Ok(bytes) => bytes,
+            // An error answer whose body was cut short, as when the server
+            // closed the connection on a body it did not read: the status
+            // still says what happened.
+            Err(error) if !status.is_success() => {
+                return Err(UnitClientError::HttpResponseError {
+                    status,
+                    path: path.to_string(),
+                    body: format!("(the answer was cut short: {})", error),
+                })
+            }
+            Err(error) => {
+                return Err(UnitClientError::BodyReadError {
+                    source: self.name_timeout(error),
+                    control_socket_address: self.control_socket.to_string(),
+                    path: path.to_string(),
+                })
+            }
+        };
 
         if !status.is_success() {
             // The control API answers an error with "error" and, where they
@@ -377,41 +392,6 @@ impl UnitClient {
 /// two `unitctl export`s of one unchanged configuration disagreed, and
 /// `unitctl edit` presented a document shuffled differently each time.
 pub type UnitSerializableMap = serde_json::Map<String, serde_json::Value>;
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct UnitStatus {
-    pub connections: UnitStatusConnections,
-    pub requests: UnitStatusRequests,
-    pub applications: HashMap<String, UnitStatusApplication>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct UnitStatusConnections {
-    #[serde(default)]
-    pub closed: usize,
-    #[serde(default)]
-    pub idle: usize,
-    #[serde(default)]
-    pub active: usize,
-    #[serde(default)]
-    pub accepted: usize,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct UnitStatusRequests {
-    #[serde(default)]
-    pub active: usize,
-    #[serde(default)]
-    pub total: usize,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct UnitStatusApplication {
-    #[serde(default)]
-    pub processes: HashMap<String, usize>,
-    #[serde(default)]
-    pub requests: HashMap<String, usize>,
-}
 
 #[cfg(test)]
 mod tests {
@@ -609,19 +589,89 @@ mod tests {
         assert!(request.starts_with("GET /status "), "unexpected request: {:?}", request);
     }
 
+    /// A peer that sends one byte every 300 ms answers each read in time,
+    /// so a socket timeout alone never fires.  The deadline of the request
+    /// must.
+    #[test]
+    fn a_trickling_answer_does_not_outlive_the_timeout() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n"
+                .iter()
+                .chain([b'x'; 100].iter())
+            {
+                if stream.write_all(&[*byte]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+
+        let control_socket = ControlSocket::try_from(format!("127.0.0.1:{}", port)).expect("address");
+        let client = UnitClient::new(control_socket).with_timeout(Duration::from_secs(1));
+        let started = Instant::now();
+        let result = client.send_request_and_collect_body("GET", "/status", None, &[]);
+        let took = started.elapsed();
+        let error = result.expect_err("the answer cannot finish within 1 s");
+        assert!(took < Duration::from_secs(3), "took {:?}", took);
+        assert!(error.to_string().contains("no answer within 1s"), "{}", error);
+    }
+
+    /// A server that refuses a request before reading its body closes the
+    /// connection, and the write fails; its answer must still be shown.
+    #[test]
+    fn an_answer_sent_before_the_body_was_read_is_shown() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"error":"Payload too large."}"#;
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 413 Payload Too Large\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .as_bytes(),
+            );
+            let _ = stream.flush();
+            // Close with unread data: the client's write gets a reset.
+            drop(stream);
+        });
+
+        let control_socket = ControlSocket::try_from(format!("127.0.0.1:{}", port)).expect("address");
+        let client = UnitClient::new(control_socket);
+        let big = vec![b' '; 32 * 1024 * 1024];
+        let error = client
+            .send_request_and_collect_body("PUT", "/config", Some("application/json"), &big)
+            .expect_err("a 413");
+        let text = error.to_string();
+        assert!(text.contains("413"), "{}", text);
+    }
+
     #[test]
     fn an_application_name_is_one_encoded_path_segment() {
         assert_eq!(encode_path_segment("wp_emea-dev.1~"), "wp_emea-dev.1~");
         assert_eq!(encode_path_segment("a b/c%d"), "a%20b%2Fc%25d");
         assert_eq!(encode_path_segment("\u{e9}"), "%C3%A9");
 
-        // The result must make a URI for both kinds of control socket.
-        for address in ["unix:/tmp/control.unit.sock", "http://127.0.0.1:8080"] {
-            let socket = ControlSocket::try_from(address).expect("a valid address");
-            let path = format!("/control/applications/{}/restart", encode_path_segment("a b/\u{e9}"));
-            let uri = socket.create_uri_with_path(&path);
-            assert_eq!(uri.path(), "/control/applications/a%20b%2F%C3%A9/restart");
-        }
+        // The result must be a valid request target.
+        let path = format!("/control/applications/{}/restart", encode_path_segment("a b/\u{e9}"));
+        let target = PathAndQuery::try_from(path.as_str()).expect("a request target");
+        assert_eq!(target.path(), "/control/applications/a%20b%2F%C3%A9/restart");
     }
 
     /// A fake control API on a Unix domain socket.  It reads one request,

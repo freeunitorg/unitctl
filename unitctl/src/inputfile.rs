@@ -2,7 +2,6 @@ use std::io;
 use std::io::{BufRead, BufReader, Error as IoError, Read};
 use std::path::{Path, PathBuf};
 
-use crate::known_size::KnownSize;
 use clap::ValueEnum;
 
 use super::UnitctlError;
@@ -149,7 +148,7 @@ impl InputFile {
     /// operator's duplicate member reaches the server, which refuses it
     /// (src/nxt_conf.c:1616), and a number keeps the spelling the file used.
     /// Parsing here collapsed both silently.
-    pub fn to_config_body(&self) -> Result<(String, KnownSize), UnitctlError> {
+    pub fn to_config_body(&self) -> Result<(String, Vec<u8>), UnitctlError> {
         let json = "application/json".to_string();
 
         match self.format() {
@@ -211,30 +210,6 @@ impl TryInto<Vec<u8>> for &InputFile {
             .read_to_end(&mut buf)
             .map_err(|e| UnitctlError::IoError { source: e })?;
         Ok(buf)
-    }
-}
-
-impl TryInto<KnownSize> for &InputFile {
-    type Error = UnitctlError;
-
-    fn try_into(self) -> Result<KnownSize, Self::Error> {
-        let known_size: KnownSize = match self {
-            InputFile::Stdin(_) => {
-                let mut buf: Vec<u8> = vec![];
-                let _ = io::stdin()
-                    .read_to_end(&mut buf)
-                    .map_err(|e| UnitctlError::IoError { source: e })?;
-                KnownSize::Vec(buf)
-            }
-            InputFile::File(_) | InputFile::FileWithFormat(_, _) => {
-                let path = self.to_path()?;
-                let file = std::fs::File::open(path).map_err(|e| UnitctlError::IoError { source: e })?;
-                let len = file.metadata().map_err(|e| UnitctlError::IoError { source: e })?.len();
-                let reader = Box::new(file);
-                KnownSize::Read(reader, len)
-            }
-        };
-        Ok(known_size)
     }
 }
 
@@ -309,21 +284,6 @@ mod tests {
         file
     }
 
-    /// Read a body back without going through `into_full_body`, so the check
-    /// does not depend on the same code it is checking.
-    fn body_bytes(known_size: KnownSize) -> Vec<u8> {
-        match known_size {
-            KnownSize::Vec(bytes) => bytes,
-            KnownSize::String(text) => text.into_bytes(),
-            KnownSize::Read(mut reader, _) => {
-                let mut bytes = Vec::new();
-                reader.read_to_end(&mut bytes).expect("reading the body");
-                bytes
-            }
-            KnownSize::Empty => Vec::new(),
-        }
-    }
-
     fn config_body(file: &tempfile::NamedTempFile, format: InputFormat) -> Vec<u8> {
         let (mime_type, body) = InputFile::FileWithFormat(file.path().into(), format)
             .to_config_body()
@@ -333,7 +293,7 @@ mod tests {
         // file it came from.
         assert_eq!(mime_type, "application/json");
 
-        body_bytes(body)
+        body
     }
 
     fn members_of(file: &tempfile::NamedTempFile, format: InputFormat) -> Vec<String> {
@@ -389,7 +349,6 @@ mod tests {
         let (_, body) = InputFile::FileWithFormat(file.path().into(), InputFormat::Json)
             .to_config_body()
             .expect("the bytes must be sent, not judged here");
-        let body = body_bytes(body);
 
         assert_eq!(body, raw);
     }

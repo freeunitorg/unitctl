@@ -72,6 +72,8 @@ Commands:
   status     Get the current status of Unit
   listeners  List active listeners
   apps       List all configured Unit applications
+  web        Serve a page that draws the status of unitd
+  mcp        Serve the Model Context Protocol on stdio, for agents
   export     Export the current configuration of Unit
   help       Print this message or the help of the given subcommand(s)
 
@@ -88,7 +90,11 @@ Options:
           Print version
 ```
 
-- Can convert output to multiple different formats (plain JSON, highlighted JSON)
+`-t` before the command is `--wait-max-tries`; after a command that prints a
+document, such as `unitctl status -t json`, it is `--output-format`: `json`,
+`json-pretty` (the default, highlighted on a terminal) or `text`.
+
+- Can convert output to multiple different formats (plain JSON, highlighted JSON, text)
 - Syntactic highlighting of JSON output
 - Interpretation of Unit errors with (arguably more) useful error messages
 
@@ -98,35 +104,44 @@ It will pull information about the running Unit configuration
 (including how to access its control API) from the process information of
 each detected Unit process.
 
+The default output is JSON; `-t text` prints it for reading:
+
 ```
-$ unitctl instances
-No socket path provided - attempting to detect from running instance
-unitd instance [pid: 79489, version: 1.32.0]:
+$ unitctl instances -t text
+unitd instance [pid: 79489, version: 1.38.0]:
   Executable: /opt/unit/sbin/unitd
-  API control unix socket: unix:/opt/unit/control.unit.sock
-  Child processes ids: 79489, 79489
-  Runtime flags: --no-daemon
-  Configure options: --prefix=/opt/unit --user=elijah --group=elijah --openssl
+  Process working directory: /
+  Process ownership: name: root, uid: 0, gid: 0
+  Process effective ownership: name: root, uid: 0, gid: 0
+  API control socket: unix:/opt/unit/var/run/unit/control.unit.sock
+  API status socket (read-only): 127.0.0.1:9090
+  Child processes ids: 79491, 79492
+  Runtime flags: --no-daemon --status 127.0.0.1:9090
+  Configure options: --prefix=/opt/unit --openssl
 ```
 
+Without `--control` in the flags, the control socket is the build default
+that `unitd --help` prints.
+
 ### Start a new Unit process via docker
-Unitctl can launch new containers of Unit.
-These can be official Unit images or custom Unit images.
+Unitctl can launch new containers of FreeUnit.
+These can be the FreeUnit images (`ghcr.io/freeunitorg/freeunit`, also on
+Docker Hub as `freeunitorg/freeunit`) or custom images.
 Any container that calls `unitd` in a CMD declaration will suffice.
 
 The new containers will then be shown in a call to
 `unitctl instances`
 
 ```
-$ unitctl instances new /tmp/2 $(pwd) 'unit:wasm'
-Pulling and starting a container from unit:wasm
-Will mount /tmp/2 to /var/run for socket access
-Will mount /home/user/repositories/nginx/unit/tools/unitctl to /www for application access
-Note: Container will be on host network
-
+$ unitctl instances new /tmp/2 $(pwd) 'ghcr.io/freeunitorg/freeunit:latest-wasm'
+> Pulling and starting a container from ghcr.io/freeunitorg/freeunit:latest-wasm
+> Will mount /home/user/src/app to /www for application access
+> Container will be on host network
+> Will mount /tmp/2 to /var/run for the control socket
 ```
 
-To the subcommand `unitctl instances new` the user must provide three arguments:
+The subcommand `unitctl instances new` takes two arguments and an optional
+image:
 1. **A means of showing the control API:**
    There are two possibilities for this argument.
    A filepath on which to open a unix socket,
@@ -143,8 +158,11 @@ To the subcommand `unitctl instances new` the user must provide three arguments:
    this to `/www/`. This will allow the user to configure their
    Unit container to expose an application stored on the host.
 3. **An image tag:**
-   In the example, `unit:wasm` is used. This will be the image that unitctl
-   will deploy. Custom repos and images can be deployed in this manner.
+   In the example, `ghcr.io/freeunitorg/freeunit:latest-wasm` is used. This
+   will be the image that unitctl will deploy. Custom repos and images can
+   be deployed in this manner. Without this argument unitctl deploys
+   `ghcr.io/freeunitorg/freeunit:latest-minimal`, which has unitd and no
+   language module.
 
 In addition to the above arguments, the user may add the `-r` flag. This flag will
 set the Docker volume mount for the application directory to be read only. Do note
@@ -181,7 +199,7 @@ of Unit at once. To do this, pass multiple values for the `-s` flag as
 shown below:
 
 ```
-$ unitctl -s '127.0.0.1:8001' -s /var/run/control.unit.sock app list
+$ unitctl -s '127.0.0.1:8001' -s /var/run/control.unit.sock apps list
 ```
 
 ### Lists active listeners from running Unit processes
@@ -189,8 +207,7 @@ Unitctl can query a given control API to fetch all configured
 listeners.
 
 ```
-unitctl listeners
-No socket path provided - attempting to detect from running instance
+$ unitctl listeners
 {
   "127.0.0.1:8080": {
     "pass": "routes"
@@ -209,9 +226,14 @@ $ unitctl -s '127.0.0.1:8001' -s /var/run/control.unit.sock listeners
 Unitctl can query the control API to provide the status of the running
 Unit daemon.
 
+When unitd was started with a read-only status socket (`unitd --status
+ADDRESS`, FreeUnit 1.38), a discovered instance is asked through that socket,
+which serves only `GET /status` and `GET /metrics`. This also works for a unitd
+started with `--control none`. Without a status socket the control socket is
+used, as with FreeUnit 1.37.
+
 ```
 $ unitctl status -t json
-No socket path provided - attempting to detect from running instance
 {"connections":{"accepted":0,"active":0,"idle":0,"closed":0},"requests":{"total":0},"applications":{}}
 ```
 
@@ -221,6 +243,66 @@ To do this, pass multiple values for the `-s` flag as shown below:
 ```
 $ unitctl -s '127.0.0.1:8001' -s /var/run/control.unit.sock status
 ```
+
+### Watch the status in a browser
+`unitctl web` serves a page that draws the status of one unitd, live: each
+application is a house, each of its processes a window that is lit while the
+process is busy, and the requests that wait for a process stand at the door.
+Charts below show the requests per second and the processes of each
+application over the last 300 samples, ten minutes at the default interval.
+The page is in English, or in Russian
+when the browser asks for it.
+
+```
+$ unitctl web
+Serving http://127.0.0.1:7080/ for unitd at unix:/run/unit/status.sock
+```
+
+It is part of the unitctl binary: no Docker, no Node, no files to install.
+
+- It reads `GET /status` from the status socket when unitd has one and from
+  the control socket otherwise, and passes it to the page as server-sent
+  events on `/events`. One request per interval (`-i`, 2 seconds by default)
+  serves every open page, and none is made while no page is open.
+- It answers `GET` and `HEAD` for its page, `/about`, `/events`, and two
+  documents it asks unitd for on each request, `/status` and `/metrics` (the
+  latter from the status socket of FreeUnit 1.38), and nothing else. No path
+  of the control API that could change the configuration can be reached
+  through it.
+- It listens on `127.0.0.1:7080` (`-l` to change it) and answers only to an IP
+  address, `localhost` and the names given with `--allow-host`, so a web page
+  of another site cannot reach it by DNS rebinding.
+
+### Give agents access through MCP
+`unitctl mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server on stdin and stdout. An MCP client, such as an AI coding agent, starts
+it and can then read the state of unitd:
+
+| Tool | What it does |
+|---|---|
+| `unitd_instances` | the running unitd: pid, version, owner, sockets, flags |
+| `unitd_status` | `GET /status`, from the status socket when unitd has one |
+| `unitd_config` | the configuration, or the part at `path` |
+
+With `--allow-changes`, and only then, three more tools are offered:
+`unitd_config_set` (PUT a value at `path`), `unitd_config_delete` and
+`unitd_app_restart`. unitd checks every change and refuses one that leaves the
+configuration invalid. Each change is logged on stderr.
+
+```
+$ claude mcp add unitctl -- unitctl mcp
+```
+
+or, in the JSON configuration of other clients:
+
+```json
+{ "mcpServers": { "unitctl": { "command": "unitctl", "args": ["mcp"] } } }
+```
+
+Each call finds unitd anew; when several run, the tools take the `pid` of one,
+and `-s` before `mcp` pins one socket. It speaks MCP 2026-07-28, where every
+request names its protocol version, and 2025-11-25 and earlier, which open
+with `initialize`. [docs/mcp.md](docs/mcp.md) explains the choices.
 
 ### Send arbitrary configuration payloads to Unit
 Unitctl can accept custom request payloads and query given API endpoints with them.
@@ -259,8 +341,10 @@ $ unitctl -s '127.0.0.1:8001' -s /var/run/control.unit.sock execute ...
 Unitctl can fetch the configuration from a running instance of Unit and
 load it in any number of preconfigured editors on your command line.
 
-Unitctl will try to use whatever editor is configured with the `EDITOR`
-environment variable, but will default to vim, emacs, nano, vi, or pico.
+Unitctl runs the editor named by `VISUAL`, or else by `EDITOR`, through the
+shell, so a value with arguments such as `code --wait` works. Without either
+it takes the first of `sensible-editor`, `editor`, `vim`, `nano`, `nvim`,
+`vi`, `pico` and `emacs` found in `PATH`.
 
 ```
 $ unitctl edit
@@ -274,22 +358,32 @@ $ unitctl edit
 *Note:* This command does not support operating on multiple instances of Unit at once.
 
 ### Import configuration, certificates, and NJS modules from directory
-Unitctl will parse existing configuration, certificates, and NJS modules
-stored in a directory and convert them into a payload to reconfigure a
-given Unit daemon.
+Unitctl sends the certificates (`.pem`), NJS modules (`.js`) and the
+configuration (`.json`) stored in a directory to a running unitd: the
+certificates and modules first, then the configuration that names them.
+
+It reads the files of the directory and of its subdirectories, not deeper,
+so an application tree with `node_modules` below it is left alone. The
+configuration is read only from the top of the directory, and only one: each
+configuration file would replace the whole configuration, so a directory with
+two is refused before anything is sent. A certificate bundle is checked for a
+certificate and a private key before the stored bundle of the same name is
+replaced.
 
 ```
 $ unitctl import /opt/unit/config
-Imported /opt/unit/config/certificates/snake.pem -> /certificates/snake.pem
 Imported /opt/unit/config/hello.js -> /js_modules/hello.js
+Imported /opt/unit/config/certificates/snake.pem -> /certificates/snake.pem
 Imported /opt/unit/config/put.json -> /config
 Imported 3 files
 ```
 
+When some files fail, unitctl names each one and exits with code 99.
+
 ### Export configuration from a running Unit instance
-Unitctl will query a control API to fetch running configuration
-and NJS modules from a Unit process. Due to a technical limitation
-this output will not contain currently stored certificate bundles.
+Unitctl will query a control API to fetch the running configuration of a
+Unit process and write it as `config.json` in a tar archive. The archive
+holds neither the stored certificate bundles nor the NJS modules.
 The output is saved as a tarball at the filename given with the `-f`
 argument. Standard out may be used with `-f -` as shown in the
 following examples.
@@ -306,12 +400,33 @@ $ unitctl export -f - > config.tar
 *Note:* This command does not support operating on multiple instances of Unit at once.
 
 ### Wait for socket to become available
-All commands support waiting on unix sockets for availability.
+All commands can wait for unitd: with `--wait-timeout-seconds`, unitctl tries
+up to `--wait-max-tries` times, that many seconds apart, until the socket
+answers `GET /status`. Without `-s` it also waits for a unitd to be started.
 
 ```
-$ unitctl --wait-timeout-seconds=3 --wait-max-tries=4 import /opt/unit/config`
-Waiting for 3s control socket to be available try 2/4...
-Waiting for 3s control socket to be available try 3/4...
-Waiting for 3s control socket to be available try 4/4...
+$ unitctl --wait-timeout-seconds=3 --wait-max-tries=4 import /opt/unit/config
+No running unit instances found
+Waiting 3s for unitd, try 2/4...
+No running unit instances found
+Waiting 3s for unitd, try 3/4...
+No running unit instances found
+Waiting 3s for unitd, try 4/4...
+No running unit instances found
 Timeout waiting for unit to start has been exceeded
 ```
+
+### Several running instances
+Without `-s`, unitctl uses the one unitd it finds. When several run and
+unitctl is started at a terminal, it lists them and asks which one to use:
+
+```
+$ unitctl status
+Several unitd instances are running:
+  1) pid 1203, unitd 1.38.0, user root, control none, status 127.0.0.1:9090
+  2) pid 1311, unitd 1.37.3, user root, control unix:/var/run/control.unit.sock
+Use which one? [1-2, empty to cancel]: 1
+```
+
+In a script, a pipe or CI, where stdin or stderr is not a terminal, it does
+not ask: it lists them and exits with code 11.

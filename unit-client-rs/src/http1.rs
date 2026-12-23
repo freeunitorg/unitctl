@@ -22,6 +22,14 @@ const MAX_HEADERS: usize = 100;
 /// The longest chunk-size line or trailer line this client accepts.
 const MAX_LINE_SIZE: usize = 4096;
 
+/// The longest body this client reads.  The configuration of a large
+/// server is a few megabytes, and the progress a Docker image pull reports
+/// is less.  A peer that sends more is not a control API.
+pub const MAX_BODY_SIZE: u64 = 64 * 1024 * 1024;
+
+/// The most interim (1xx) responses taken before the final one.
+const MAX_INTERIM_RESPONSES: usize = 16;
+
 /// The most bytes reserved up front for a body.  Content-Length is the peer's
 /// word, so a larger body grows the buffer as it arrives.
 const MAX_RESERVE: usize = 1024 * 1024;
@@ -104,9 +112,15 @@ pub struct Response<R: Read> {
 
 impl<R: Read> Response<R> {
     /// Reads the whole body.
-    pub fn into_body_bytes(mut self, length_hint: usize) -> io::Result<Vec<u8>> {
+    pub fn into_body_bytes(self, length_hint: usize) -> io::Result<Vec<u8>> {
         let mut body = Vec::with_capacity(length_hint.min(MAX_RESERVE));
-        self.body.read_to_end(&mut body)?;
+        self.body.take(MAX_BODY_SIZE + 1).read_to_end(&mut body)?;
+        if body.len() as u64 > MAX_BODY_SIZE {
+            return Err(invalid_data(format!(
+                "the response body is longer than {} bytes",
+                MAX_BODY_SIZE
+            )));
+        }
         Ok(body)
     }
 
@@ -126,6 +140,7 @@ impl<R: Read> Response<R> {
 /// request: the response to a HEAD has no body, whatever its head says.
 pub fn read_response<R: Read>(mut reader: R, method: &str) -> io::Result<Response<R>> {
     let mut buffer: Vec<u8> = Vec::with_capacity(1024);
+    let mut interim = 0;
 
     loop {
         let (status, framing, head_length) = loop {
@@ -160,6 +175,13 @@ pub fn read_response<R: Read>(mut reader: R, method: &str) -> io::Result<Respons
         // 101 switches protocols, which this client never asks for.  Every
         // other 1xx is an interim response, and the final one follows it.
         if (100..200).contains(&status) && status != 101 {
+            interim += 1;
+            if interim > MAX_INTERIM_RESPONSES {
+                return Err(invalid_data(format!(
+                    "more than {} interim responses",
+                    MAX_INTERIM_RESPONSES
+                )));
+            }
             buffer = rest;
             continue;
         }
@@ -506,6 +528,36 @@ mod tests {
             let bytes = format!("HTTP/1.1 200 OK\r\n{}\r\nab", head);
             let error = response(bytes.as_bytes(), "GET").unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "head {:?}", head);
+        }
+    }
+
+    /// An endless body, framed by the end of the connection, once took the
+    /// memory of the machine.
+    #[test]
+    fn a_body_longer_than_the_limit_is_an_error() {
+        let endless = Cursor::new(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()).chain(io::repeat(b'x'));
+        let response = read_response(endless, "GET").expect("a head");
+        let error = response.into_body_bytes(0).expect_err("the body has no end");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("longer than"), "{}", error);
+    }
+
+    #[test]
+    fn endless_interim_responses_are_an_error() {
+        let endless = io::repeat(0).take(0).chain(InterimForever);
+        let error = read_response(endless, "GET").err().expect("no final response");
+        assert!(error.to_string().contains("interim responses"), "{}", error);
+    }
+
+    /// "HTTP/1.1 100 Continue" again and again.
+    struct InterimForever;
+
+    impl Read for InterimForever {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let line = b"HTTP/1.1 100 Continue\r\n\r\n";
+            let n = line.len().min(buf.len());
+            buf[..n].copy_from_slice(&line[..n]);
+            Ok(n)
         }
     }
 

@@ -3,12 +3,12 @@ use crate::requests::{send_config_deserialize_response, send_empty_body_read_byt
 use crate::unitctl::UnitCtl;
 use crate::unitctl_error::ControlSocketErrorKind;
 use crate::{wait, OutputFormat, UnitctlError};
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::Command;
 use unit_client_rs::json_body;
 use unit_client_rs::unit_client::{UnitClient, UnitSerializableMap};
-use which::which;
 
-const EDITOR_ENV_VARS: [&str; 2] = ["EDITOR", "VISUAL"];
 const EDITOR_KNOWN_LIST: [&str; 8] = [
     "sensible-editor",
     "editor",
@@ -24,7 +24,7 @@ pub(crate) fn cmd(cli: &UnitCtl, output_format: OutputFormat) -> Result<(), Unit
     if cli
         .control_socket_addresses
         .as_ref()
-        .map_or(false, |addrs| addrs.len() > 1)
+        .is_some_and(|addrs| addrs.len() > 1)
     {
         return Err(UnitctlError::ControlSocketError {
             kind: ControlSocketErrorKind::General,
@@ -102,49 +102,123 @@ pub(crate) fn cmd(cli: &UnitCtl, output_format: OutputFormat) -> Result<(), Unit
         .and_then(|status| output_format.write_to_stdout(&status))
 }
 
-/// Look for an editor in the environment variables
-fn find_editor_from_env() -> Option<PathBuf> {
-    EDITOR_ENV_VARS
-        .iter()
-        .filter_map(std::env::var_os)
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| which(s).ok())
-        .filter_map(|path| path.canonicalize().ok())
-        .find(|path| path.exists())
+/// The editor command: $VISUAL, then $EDITOR, then the first editor of the
+/// known list found in $PATH.
+///
+/// A variable is run through the shell, as git does, so that "code --wait"
+/// and "emacsclient -t" work and a multi-call binary, such as BusyBox vi,
+/// keeps the name it was called by.  unitctl used to look the value up as
+/// one file name and follow its symlinks, which ran "busybox FILE".
+fn editor_command(
+    visual: Option<OsString>,
+    editor: Option<OsString>,
+    path: Option<OsString>,
+    file: &Path,
+) -> Option<Command> {
+    if let Some((name, value)) = [("VISUAL", visual), ("EDITOR", editor)]
+        .into_iter()
+        .find_map(|(name, value)| value.filter(|value| !value.is_empty()).map(|value| (name, value)))
+    {
+        let mut script = value;
+        script.push(" \"$@\"");
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(script).arg(name).arg(file);
+        return Some(command);
+    }
+
+    let path = path?;
+    EDITOR_KNOWN_LIST.iter().find_map(|editor| {
+        std::env::split_paths(&path)
+            .map(|directory| directory.join(editor))
+            .find(|candidate| is_executable(candidate))
+            .map(|found| {
+                let mut command = Command::new(found);
+                command.arg(file);
+                command
+            })
+    })
 }
 
-/// Look for editor in path by matching against a list of known editors or aliases
-fn find_editor_from_known_list() -> Option<PathBuf> {
-    EDITOR_KNOWN_LIST
-        .iter()
-        .filter_map(|editor| which(editor).ok())
-        .filter_map(|path| path.canonicalize().ok())
-        .find(|editor| editor.exists())
-}
-
-/// Find the path to an editor
-pub fn find_editor_path() -> Result<PathBuf, UnitctlError> {
-    find_editor_from_env()
-        .or_else(find_editor_from_known_list)
-        .ok_or_else(|| UnitctlError::EditorError {
-            message: "Could not find an editor".to_string(),
-        })
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 /// Start an editor with a given path
 pub fn open_editor(path: &Path) -> Result<(), UnitctlError> {
-    let editor_path = find_editor_path()?;
-    let status = std::process::Command::new(editor_path)
-        .arg(path)
-        .status()
-        .map_err(|e| UnitctlError::EditorError {
-            message: format!("Could not open editor: {}", e),
-        })?;
+    let mut command = editor_command(
+        std::env::var_os("VISUAL"),
+        std::env::var_os("EDITOR"),
+        std::env::var_os("PATH"),
+        path,
+    )
+    .ok_or_else(|| UnitctlError::EditorError {
+        message: "Could not find an editor: set VISUAL or EDITOR".to_string(),
+    })?;
+    let status = command.status().map_err(|e| UnitctlError::EditorError {
+        message: format!("Could not open editor: {}", e),
+    })?;
     if status.success() {
         Ok(())
     } else {
         Err(UnitctlError::EditorError {
             message: format!("Editor exited with non-zero status: {}", status),
         })
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use super::*;
+
+    fn parts(command: &Command) -> (String, Vec<String>) {
+        (
+            command.get_program().to_string_lossy().into_owned(),
+            command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn visual_comes_first_and_runs_through_the_shell() {
+        let file = Path::new("/tmp/config.json");
+        let command = editor_command(Some("code --wait".into()), Some("vi".into()), None, file).expect("a command");
+        assert_eq!(
+            parts(&command),
+            (
+                "sh".to_string(),
+                vec![
+                    "-c".to_string(),
+                    "code --wait \"$@\"".to_string(),
+                    "VISUAL".to_string(),
+                    "/tmp/config.json".to_string()
+                ]
+            )
+        );
+
+        let command = editor_command(Some("".into()), Some("vi".into()), None, file).expect("a command");
+        assert_eq!(parts(&command).1[1], "vi \"$@\"");
+    }
+
+    #[test]
+    fn the_known_list_is_searched_in_path_without_following_links() {
+        let directory = std::env::temp_dir().join(format!("unitctl-editor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        // A BusyBox-like link: vi -> busybox.  The link is run as "vi".
+        let busybox = directory.join("busybox");
+        std::fs::write(&busybox, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&busybox, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&busybox, directory.join("vi")).unwrap();
+
+        let command =
+            editor_command(None, None, Some(directory.clone().into_os_string()), Path::new("f")).expect("a command");
+        assert_eq!(parts(&command).0, directory.join("vi").to_string_lossy());
+
+        assert!(editor_command(None, None, Some("/nonexistent".into()), Path::new("f")).is_none());
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

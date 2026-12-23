@@ -1,10 +1,10 @@
-use crate::inputfile::{InputFile, InputFormat};
+use crate::inputfile::InputFile;
 use crate::unitctl::UnitCtl;
 use crate::unitctl_error::UnitctlError;
 use crate::{requests, wait};
 use std::path::{Path, PathBuf};
-use unit_client_rs::unit_client::{UnitClient, UnitSerializableMap};
-use walkdir::{DirEntry, WalkDir};
+use unit_client_rs::unit_client::{encode_path_segment, UnitClient, UnitSerializableMap};
+use walkdir::WalkDir;
 
 enum UploadFormat {
     Config,
@@ -33,103 +33,170 @@ impl TryFrom<&InputFile> for UploadFormat {
 }
 
 impl UploadFormat {
-    fn can_be_overwritten(&self) -> bool {
-        matches!(self, UploadFormat::Config)
-    }
     fn upload_path(&self, path: &Path) -> String {
         match self {
             UploadFormat::Config => "/config".to_string(),
-            UploadFormat::PemBundle => format!("/certificates/{}.pem", Self::file_stem(path)),
-            UploadFormat::Javascript => format!("/js_modules/{}.js", Self::file_stem(path)),
+            UploadFormat::PemBundle => format!("/certificates/{}.pem", encode_path_segment(&Self::file_stem(path))),
+            UploadFormat::Javascript => format!("/js_modules/{}.js", encode_path_segment(&Self::file_stem(path))),
         }
     }
 
     fn file_stem(path: &Path) -> String {
         path.file_stem().unwrap_or_default().to_string_lossy().into()
     }
+
+    /// Certificates and modules go first, so a configuration that names
+    /// them finds them.
+    fn order(&self) -> u8 {
+        match self {
+            UploadFormat::PemBundle | UploadFormat::Javascript => 0,
+            UploadFormat::Config => 1,
+        }
+    }
 }
 
-pub fn cmd(cli: &UnitCtl, directory: &PathBuf) -> Result<(), UnitctlError> {
+/// How deep the directory is read: its own files, and the files of its
+/// subdirectories, such as certificates/snake.pem.  Deeper trees, such as
+/// node_modules of an application, are not read.
+const MAX_DEPTH: usize = 2;
+
+/// A file to send, found in the directory.
+struct Upload {
+    path: PathBuf,
+    format: UploadFormat,
+}
+
+pub fn cmd(cli: &UnitCtl, directory: &Path) -> Result<(), UnitctlError> {
     if !directory.exists() {
         return Err(UnitctlError::PathNotFound {
             path: directory.to_string_lossy().into(),
         });
     }
 
-    let clients: Vec<_> = wait::wait_for_sockets(cli)?
-        .into_iter()
-        .map(|sock| UnitClient::new(sock))
-        .collect();
+    // Decide what to send before anything is sent.
+    let uploads = find_uploads(directory)?;
 
-    let mut results = vec![];
-    for i in WalkDir::new(directory)
-        .follow_links(true)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|e| !e.path().is_dir())
-    {
+    let clients: Vec<_> = wait::wait_for_sockets(cli)?.into_iter().map(UnitClient::new).collect();
+
+    let mut total = 0;
+    let mut failed = 0;
+    for upload in &uploads {
         for client in &clients {
-            results.push(process_entry(i.clone(), client));
+            total += 1;
+            if send(upload, client).is_err() {
+                failed += 1;
+            }
         }
     }
 
-    if results.iter().filter(|r| r.is_err()).count() == results.len() {
-        Err(UnitctlError::NoFilesImported)
-    } else {
-        println!("Imported {} files", results.len());
-        Ok(())
+    match failed {
+        0 => {
+            println!("Imported {} files", total);
+            Ok(())
+        }
+        _ if failed == total => Err(UnitctlError::NoFilesImported),
+        _ => Err(UnitctlError::SomeImportsFailed { failed, total }),
     }
 }
 
-fn process_entry(entry: DirEntry, client: &UnitClient) -> Result<(), UnitctlError> {
-    let input_file = InputFile::from(entry.path());
-    if input_file.format() == InputFormat::Unknown {
-        println!(
-            "Skipping unknown file type: {}",
-            input_file.to_path()?.to_string_lossy()
-        );
-        return Err(UnitctlError::UnknownInputFileType {
-            path: input_file.to_path()?.to_string_lossy().into(),
+/// The files to send, certificates and modules first.  A configuration is
+/// taken only from the top of the directory, and only one: each one sent
+/// would replace the whole configuration of the server.
+fn find_uploads(directory: &Path) -> Result<Vec<Upload>, UnitctlError> {
+    let mut uploads = vec![];
+    for entry in WalkDir::new(directory)
+        .follow_links(true)
+        .max_depth(MAX_DEPTH)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| !e.file_type().is_dir())
+    {
+        let input_file = InputFile::from(entry.path());
+        let Ok(format) = UploadFormat::try_from(&input_file) else {
+            eprintln!("Skipping unknown file type: {}", entry.path().to_string_lossy());
+            continue;
+        };
+        if matches!(format, UploadFormat::Config) && entry.depth() > 1 {
+            eprintln!(
+                "Skipping {}: a configuration is read only from the top of the directory",
+                entry.path().to_string_lossy()
+            );
+            continue;
+        }
+        uploads.push(Upload {
+            path: entry.into_path(),
+            format,
         });
     }
-    let upload_format = UploadFormat::try_from(&input_file)?;
-    let upload_path = upload_format.upload_path(entry.path());
 
-    // We can't overwrite JS or PEM files, so we delete them first
-    if !upload_format.can_be_overwritten() {
-        let _ = requests::send_empty_body_deserialize_response(client, "DELETE", upload_path.as_str()).ok();
+    let configs: Vec<String> = uploads
+        .iter()
+        .filter(|upload| matches!(upload.format, UploadFormat::Config))
+        .map(|upload| upload.path.to_string_lossy().into_owned())
+        .collect();
+    if configs.len() > 1 {
+        return Err(UnitctlError::SeveralConfigurations {
+            paths: configs.join(", "),
+        });
+    }
+    if uploads.is_empty() {
+        return Err(UnitctlError::NothingToImport {
+            path: directory.to_string_lossy().into(),
+        });
     }
 
-    let result = match upload_format {
+    // A stable sort keeps the file name order within each group.
+    uploads.sort_by_key(|upload| upload.format.order());
+    Ok(uploads)
+}
+
+fn send(upload: &Upload, client: &UnitClient) -> Result<(), UnitctlError> {
+    let input_file = InputFile::from(upload.path.as_path());
+    let upload_path = upload.format.upload_path(&upload.path);
+
+    let result = match upload.format {
         UploadFormat::Config => {
-            requests::send_config_deserialize_response(client, "PUT", upload_path.as_str(), &input_file)
+            requests::send_config_deserialize_response(client, "PUT", upload_path.as_str(), &input_file).map(|_| ())
         }
-        UploadFormat::PemBundle => {
-            requests::send_and_validate_pem_data_deserialize_response(client, "PUT", upload_path.as_str(), &input_file)
-        }
-        UploadFormat::Javascript => requests::send_body_deserialize_response::<UnitSerializableMap>(
-            client,
-            "PUT",
-            upload_path.as_str(),
-            Some(&input_file),
-        ),
+        UploadFormat::PemBundle => (|| {
+            // Check the bundle before the stored one is deleted, so a bad
+            // file does not leave the server without a certificate.
+            let bytes: Vec<u8> = (&input_file).try_into()?;
+            requests::validate_pem(&bytes)?;
+            replace(client, upload_path.as_str())?;
+            requests::send_pem_deserialize_response(client, "PUT", upload_path.as_str(), bytes).map(|_| ())
+        })(),
+        UploadFormat::Javascript => (|| {
+            replace(client, upload_path.as_str())?;
+            requests::send_body_deserialize_response::<UnitSerializableMap>(
+                client,
+                "PUT",
+                upload_path.as_str(),
+                Some(&input_file),
+            )
+            .map(|_| ())
+        })(),
     };
 
     match result {
-        Ok(_) => {
-            eprintln!(
-                "Imported {} -> {}",
-                input_file.to_path()?.to_string_lossy(),
-                upload_path
-            );
+        Ok(()) => {
+            eprintln!("Imported {} -> {}", upload.path.to_string_lossy(), upload_path);
             Ok(())
         }
         Err(error) => {
-            eprintln!("Error    {} -> {}", input_file.to_path()?.to_string_lossy(), error);
+            eprintln!("Error    {} -> {}", upload.path.to_string_lossy(), error);
             Err(error)
         }
     }
+}
+
+/// A stored certificate or module cannot be overwritten, so the old one is
+/// deleted first.  Deleting one that is not there, or one that is in use, is
+/// left to the PUT that follows to report.
+fn replace(client: &UnitClient, path: &str) -> Result<(), UnitctlError> {
+    let _ = requests::send_empty_body_deserialize_response(client, "DELETE", path);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -156,6 +223,82 @@ mod tests {
 
             assert_eq!(format.upload_path(Path::new(name)), expected);
         }
+    }
+
+    #[test]
+    fn a_name_with_a_space_or_a_slash_stays_one_segment() {
+        let file = input("my cert.pem");
+        let format = UploadFormat::try_from(&file).expect("a known format");
+        assert_eq!(
+            format.upload_path(Path::new("my cert.pem")),
+            "/certificates/my%20cert.pem"
+        );
+    }
+
+    fn tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("unitctl-import-{}-{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&root);
+        for (name, body) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        root
+    }
+
+    fn names(uploads: &[Upload], root: &Path) -> Vec<String> {
+        uploads
+            .iter()
+            .map(|u| u.path.strip_prefix(root).unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The case found in review: an application tree under the directory
+    /// sent each package.json as a whole configuration.
+    #[test]
+    fn a_configuration_below_the_top_is_not_sent() {
+        let root = tree(
+            "deep",
+            &[
+                ("config.json", "{}"),
+                ("app/package.json", "{}"),
+                ("app/node_modules/pkg/package.json", "{}"),
+                ("app/node_modules/pkg/index.js", ""),
+                ("certificates/snake.pem", ""),
+                ("hello.js", ""),
+                ("notes.txt", ""),
+            ],
+        );
+        let uploads = find_uploads(&root).expect("uploads");
+        assert_eq!(
+            names(&uploads, &root),
+            ["certificates/snake.pem", "hello.js", "config.json"]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn two_configurations_are_refused_before_anything_is_sent() {
+        let root = tree("two", &[("a.json", "{}"), ("b.json", "{}"), ("c.js", "")]);
+        match find_uploads(&root) {
+            Err(UnitctlError::SeveralConfigurations { paths }) => {
+                assert!(
+                    paths.ends_with("a.json, ".to_string().as_str()) || paths.contains("a.json, "),
+                    "{}",
+                    paths
+                );
+                assert!(paths.ends_with("b.json"), "{}", paths);
+            }
+            other => panic!("expected SeveralConfigurations, got ok={}", other.is_ok()),
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_directory_with_nothing_to_send_says_so() {
+        let root = tree("none", &[("README.md", "")]);
+        assert!(matches!(find_uploads(&root), Err(UnitctlError::NothingToImport { .. })));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A file this command cannot place is refused by name.  It used to

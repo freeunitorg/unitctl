@@ -1,3 +1,4 @@
+use crate::unit_client::encode_path_segment;
 use std::collections::HashMap;
 use std::fs::read_to_string;
 use std::io::{self, BufRead, BufReader, Read};
@@ -177,7 +178,7 @@ impl Docker {
     }
 
     fn inspect_container(&self, name: &str) -> Result<ContainerInspectResponse, String> {
-        self.get_json("GET", &format!("/containers/{}/json", encode_query(name)), None)
+        self.get_json("GET", &format!("/containers/{}/json", encode_path_segment(name)), None)
     }
 
     /// Pulls an image and reports progress on stderr, one line for each
@@ -185,11 +186,24 @@ impl Docker {
     fn create_image(&self, image: &str) -> Result<(), String> {
         let response = self.request(
             "POST",
-            &format!("/images/create?fromImage={}", encode_query(image)),
+            &format!("/images/create?fromImage={}", encode_path_segment(&with_tag(image))),
             None,
         )?;
         report_pull_progress(response.body, &mut io::stderr())
             .map_err(|error| format!("{}: {}", self.socket.display(), error))
+    }
+}
+
+/// An image reference with a tag or a digest: "latest" is added when it has
+/// neither, as "docker pull" does.  The API pulls every tag of a repository
+/// named alone.  A ":" before the last "/" belongs to a registry port, as in
+/// "registry:5000/freeunit".
+fn with_tag(image: &str) -> String {
+    let name = image.rsplit('/').next().unwrap_or(image);
+    if image.contains('@') || name.contains(':') {
+        image.to_string()
+    } else {
+        format!("{}:latest", image)
     }
 }
 
@@ -229,22 +243,6 @@ fn report_pull_progress<R: Read, W: io::Write>(body: R, out: &mut W) -> io::Resu
     Ok(())
 }
 
-/// Percent-encodes a query value or a path segment: every byte but the
-/// RFC 3986 unreserved characters.
-fn encode_query(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{:02X}", byte));
-        }
-    }
-
-    encoded
-}
-
 /// True if a container command runs unitd: one of its words, split on
 /// single spaces, is "unitd".  A command with a line feed never matches.
 /// This is what the regex "^(.* )?unitd( .*)?$" matched.
@@ -252,13 +250,20 @@ fn is_unitd_command(command: &str) -> bool {
     !command.contains('\n') && command.split(' ').any(|word| word == "unitd")
 }
 
-/// True if a cgroup file names a Docker container: "docker-" and then 64
-/// ASCII letters or digits.  This is what the regex
-/// "docker-([a-zA-Z0-9]{64})" matched.
+/// The prefixes a container runtime puts before the 64-character id of a
+/// container in a cgroup path: Docker with the systemd driver
+/// ("docker-<id>.scope") and with the cgroupfs driver ("/docker/<id>"),
+/// containerd under Kubernetes, CRI-O and Podman.
+const CONTAINER_ID_PREFIXES: [&str; 5] = ["docker-", "/docker/", "cri-containerd-", "crio-", "libpod-"];
+
+/// True if a cgroup file names a container: one of the prefixes above and
+/// then 64 ASCII letters or digits.
 fn names_docker_container(cgroup: &str) -> bool {
-    cgroup.match_indices("docker-").any(|(start, prefix)| {
-        let id = &cgroup.as_bytes()[start + prefix.len()..];
-        id.len() >= 64 && id[..64].iter().all(u8::is_ascii_alphanumeric)
+    CONTAINER_ID_PREFIXES.iter().any(|prefix| {
+        cgroup.match_indices(prefix).any(|(start, prefix)| {
+            let id = &cgroup.as_bytes()[start + prefix.len()..];
+            id.len() >= 64 && id[..64].iter().all(u8::is_ascii_alphanumeric)
+        })
     })
 }
 
@@ -294,7 +299,7 @@ impl From<&ContainerSummary> for UnitdContainer {
                 ctr.image.clone().unwrap_or(String::from("unknown container")),
             ),
             command: ctr.command.clone(),
-            mounts: mounts,
+            mounts,
             platform: String::from("Docker"),
             details: None,
         }
@@ -305,55 +310,41 @@ impl From<&UnitdContainer> for UnitdProcess {
     fn from(ctr: &UnitdContainer) -> Self {
         let version = ctr.details.as_ref().and_then(|details| {
             details.config.as_ref().and_then(|conf| {
-                conf.labels.as_ref().and_then(|labels| {
-                    labels
-                        .get("org.opencontainers.image.version")
-                        .and_then(|version| Some(version.clone()))
-                })
+                conf.labels
+                    .as_ref()
+                    .and_then(|labels| labels.get("org.opencontainers.image.version").cloned())
             })
         });
-        let command = ctr.command.clone().and_then(|cmd| {
-            Some(format!(
+        let command = ctr.command.clone().map(|cmd| {
+            format!(
                 "{}{} [{}{}]",
                 "unit: main v",
-                version.or(Some(String::from(""))).unwrap(),
+                version.unwrap_or(String::from("")),
                 ctr.container_image,
                 ctr.rewrite_socket(
                     cmd.strip_prefix("/usr/local/bin/docker-entrypoint.sh")
-                        .or_else(|| Some(""))
-                        .unwrap()
+                        .unwrap_or("")
                         .to_string()
                 )
-            ))
+            )
         });
-        let mut cmds = vec![];
-        let _ = command.map_or((), |cmd| cmds.push(cmd));
         UnitdProcess {
-            all_cmds: cmds,
+            all_cmds: command.into_iter().collect(),
             binary_name: ctr.container_image.clone(),
             process_id: ctr
                 .details
                 .as_ref()
-                .and_then(|details| {
-                    details
-                        .state
-                        .as_ref()
-                        .and_then(|state| state.pid.and_then(|pid| Some(pid.clone() as u64)))
-                })
-                .or(Some(0 as u64))
-                .unwrap(),
+                .and_then(|details| details.state.as_ref().and_then(|state| state.pid.map(|pid| pid as u64)))
+                .unwrap_or(0_u64),
             executable_path: None,
-            environ: vec![],
             working_dir: ctr.details.as_ref().and_then(|details| {
-                details.config.as_ref().and_then(|conf| {
-                    Some(
-                        PathBuf::from(
-                            conf.working_dir
-                                .as_ref()
-                                .map_or(String::new(), |dir| ctr.host_path(dir.clone())),
-                        )
-                        .into_boxed_path(),
+                details.config.as_ref().map(|conf| {
+                    PathBuf::from(
+                        conf.working_dir
+                            .as_ref()
+                            .map_or(String::new(), |dir| ctr.host_path(dir.clone())),
                     )
+                    .into_boxed_path()
                 })
             }),
             child_pids: vec![],
@@ -422,10 +413,10 @@ impl UnitdContainer {
             .into_keys()
             .filter(|mp| cp.as_path().starts_with(mp))
             .collect::<Vec<_>>();
-        keys.sort_by_key(|a| 0 as isize - a.ancestors().count() as isize);
+        keys.sort_by_key(|a| 0_isize - a.ancestors().count() as isize);
 
         // either return translated path or original prefixed with "container"
-        if keys.len() > 0 {
+        if !keys.is_empty() {
             let mut matches = self.mounts[&keys[0]].clone().join(
                 cp.as_path()
                     .strip_prefix(keys[0].clone())
@@ -540,24 +531,14 @@ pub fn deploy_new_container(
         .get_json("POST", "/containers/create", Some(&container_conf))
         .map_err(docker_error)?;
 
-    // create container gives us an ID
-    // but start container requires a name
-    let filters = serde_json::json!({ "id": [resp.id] }).to_string();
-    let info = docker
-        .list_containers(&format!("?all=true&filters={}", encode_query(&filters)))
-        .map_err(docker_error)?;
-
-    let name = match info.first() {
-        None => return Err(docker_error("couldnt find new container".to_string())),
-        Some(ctr) => match ctr.names.as_ref().and_then(|names| names.first()) {
-            None => return Err(docker_error("new container has no name".to_string())),
-            Some(name) => name.strip_prefix(MAIN_SEPARATOR).unwrap_or(name).to_string(),
-        },
-    };
-
     // start our container
     docker
-        .request("POST", &format!("/containers/{}/start", encode_query(&name)), None)
+        .request(
+            "POST",
+            // The start endpoint takes the id that create returned.
+            &format!("/containers/{}/start", encode_path_segment(&resp.id)),
+            None,
+        )
         .and_then(|response| {
             response
                 .into_body_bytes(0)
@@ -570,19 +551,25 @@ pub fn deploy_new_container(
 
 /* Returns either 64 char docker container ID or None */
 pub fn pid_is_dockerized(pid: u64) -> bool {
-    let cg_filepath = format!("/proc/{}/cgroup", pid);
-    match read_to_string(cg_filepath) {
-        Err(e) => {
-            eprintln!("{}", e);
-            false
-        }
-        Ok(contents) => names_docker_container(&contents),
-    }
+    // A process that ended since it was listed has no cgroup file; it is
+    // not in a container, and not worth a message.
+    read_to_string(format!("/proc/{}/cgroup", pid)).is_ok_and(|contents| names_docker_container(&contents))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_without_a_tag_gets_latest() {
+        assert_eq!(with_tag("freeunitorg/freeunit"), "freeunitorg/freeunit:latest");
+        assert_eq!(with_tag("registry:5000/freeunit"), "registry:5000/freeunit:latest");
+        assert_eq!(
+            with_tag("ghcr.io/freeunitorg/freeunit:latest-minimal"),
+            "ghcr.io/freeunitorg/freeunit:latest-minimal"
+        );
+        assert_eq!(with_tag("freeunit@sha256:abcd"), "freeunit@sha256:abcd");
+    }
 
     #[test]
     fn matches_a_unitd_command_as_the_regex_did() {
@@ -612,6 +599,16 @@ mod tests {
         assert!(!names_docker_container(&format!("docker-{}", &id[..63])));
         assert!(!names_docker_container(&format!("docker-{}-{}", &id[..32], &id[..31])));
         assert!(!names_docker_container("0::/user.slice/user-1000.slice\n"));
+        // The cgroupfs driver, containerd under Kubernetes and Podman.
+        assert!(names_docker_container(&format!("12:pids:/docker/{}\n", id)));
+        assert!(names_docker_container(&format!(
+            "0::/kubepods.slice/kubepods-pod1.slice/cri-containerd-{}.scope\n",
+            id
+        )));
+        assert!(names_docker_container(&format!(
+            "0::/machine.slice/libpod-{}.scope\n",
+            id
+        )));
     }
 
     #[test]
@@ -731,7 +728,7 @@ mod tests {
             command: None,
             platform: "test".to_string(),
             details: None,
-            mounts: mounts,
+            mounts,
         };
 
         assert_eq!(
@@ -759,7 +756,7 @@ mod tests {
             command: None,
             platform: "test".to_string(),
             details: None,
-            mounts: mounts,
+            mounts,
         };
 
         assert_eq!(

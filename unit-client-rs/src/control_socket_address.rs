@@ -1,5 +1,4 @@
 use crate::control_socket_address::ControlSocket::{TcpSocket, UnixLocalAbstractSocket, UnixLocalSocket};
-use crate::control_socket_address::ControlSocketScheme::{HTTP, HTTPS};
 use crate::unit_client::UnitClientError;
 use http::uri::{Authority, PathAndQuery};
 use http::Uri;
@@ -10,28 +9,12 @@ use std::path::{PathBuf, MAIN_SEPARATOR};
 
 type AbstractSocketName = String;
 type UnixSocketPath = PathBuf;
-type Port = u16;
 
 #[derive(Debug, Clone)]
 pub enum ControlSocket {
     UnixLocalAbstractSocket(AbstractSocketName),
     UnixLocalSocket(UnixSocketPath),
     TcpSocket(Uri),
-}
-
-#[derive(Debug)]
-pub enum ControlSocketScheme {
-    HTTP,
-    HTTPS,
-}
-
-impl ControlSocketScheme {
-    fn port(&self) -> Port {
-        match self {
-            HTTP => 80,
-            HTTPS => 443,
-        }
-    }
 }
 
 impl Display for ControlSocket {
@@ -44,12 +27,6 @@ impl Display for ControlSocket {
     }
 }
 
-impl From<ControlSocket> for String {
-    fn from(val: ControlSocket) -> Self {
-        val.to_string()
-    }
-}
-
 impl From<ControlSocket> for PathBuf {
     fn from(val: ControlSocket) -> Self {
         match val {
@@ -57,12 +34,6 @@ impl From<ControlSocket> for PathBuf {
             UnixLocalSocket(socket_path) => socket_path,
             TcpSocket(_) => PathBuf::default(),
         }
-    }
-}
-
-impl From<ControlSocket> for Uri {
-    fn from(val: ControlSocket) -> Self {
-        val.create_uri_with_path("")
     }
 }
 
@@ -80,62 +51,6 @@ impl TryFrom<&str> for ControlSocket {
     fn try_from(socket_address: &str) -> Result<Self, Self::Error> {
         ControlSocket::parse_address(socket_address)
     }
-}
-
-impl TryFrom<Uri> for ControlSocket {
-    type Error = UnitClientError;
-
-    fn try_from(socket_uri: Uri) -> Result<Self, Self::Error> {
-        match socket_uri.scheme_str() {
-            // URIs with the unix scheme will have a hostname that is a hex encoded string
-            // representing the path to the socket
-            Some("unix") => {
-                let host = match socket_uri.host() {
-                    Some(host) => host,
-                    None => {
-                        return Err(UnitClientError::TcpSocketAddressParseError {
-                            message: "No host found in socket address".to_string(),
-                            control_socket_address: socket_uri.to_string(),
-                        })
-                    }
-                };
-                let bytes = hex::decode(host).map_err(|error| UnitClientError::TcpSocketAddressParseError {
-                    message: error.to_string(),
-                    control_socket_address: socket_uri.to_string(),
-                })?;
-                let path = String::from_utf8_lossy(&bytes);
-                // create_uri_with_path() writes an abstract name with a
-                // leading NUL byte.
-                if let Some(name) = path.strip_prefix('\0') {
-                    return Ok(UnixLocalAbstractSocket(name.to_string()));
-                }
-                ControlSocket::parse_address(path)
-            }
-            Some("http") | Some("https") => ControlSocket::tcp_socket(socket_uri),
-            Some(unknown) => Err(UnitClientError::TcpSocketAddressParseError {
-                message: format!("Unsupported scheme found in socket address: {}", unknown).to_string(),
-                control_socket_address: socket_uri.to_string(),
-            }),
-            None => Err(UnitClientError::TcpSocketAddressParseError {
-                message: "No scheme found in socket address".to_string(),
-                control_socket_address: socket_uri.to_string(),
-            }),
-        }
-    }
-}
-
-/// The URI of a Unix domain socket: "unix://", the path hex encoded as the
-/// host, port 0, then the request path.  It is the form the hyperlocal crate
-/// used, and `TryFrom<Uri>` reads it back.
-///
-/// # Panics
-///
-/// Panics if `str_path` is not a valid URI path.
-fn unix_uri(socket_path: &std::path::Path, str_path: &str) -> Uri {
-    let host = hex::encode(socket_path.to_string_lossy().as_bytes());
-    format!("unix://{}:0{}", host, str_path)
-        .parse()
-        .expect("URI should be valid")
 }
 
 impl ControlSocket {
@@ -157,40 +72,6 @@ impl ControlSocket {
             });
         }
         Ok(TcpSocket(uri))
-    }
-
-    pub fn socket_scheme(&self) -> ControlSocketScheme {
-        match self {
-            UnixLocalAbstractSocket(_) => ControlSocketScheme::HTTP,
-            UnixLocalSocket(_) => ControlSocketScheme::HTTP,
-            TcpSocket(uri) => match uri.scheme_str().expect("Scheme should not be None") {
-                "http" => ControlSocketScheme::HTTP,
-                "https" => ControlSocketScheme::HTTPS,
-                _ => unreachable!("Scheme should be http or https"),
-            },
-        }
-    }
-
-    pub fn create_uri_with_path(&self, str_path: &str) -> Uri {
-        match self {
-            // An abstract name starts with a NUL byte, so the URI does not
-            // name a file "@name".  TryFrom<Uri> maps it back.
-            UnixLocalAbstractSocket(name) => unix_uri(&PathBuf::from(format!("\0{}", name)), str_path),
-            UnixLocalSocket(socket_path) => unix_uri(socket_path, str_path),
-            TcpSocket(uri) => {
-                if str_path.is_empty() {
-                    uri.clone()
-                } else {
-                    let authority = uri.authority().expect("Authority should not be None");
-                    Uri::builder()
-                        .scheme(uri.scheme_str().expect("Scheme should not be None"))
-                        .authority(authority.clone())
-                        .path_and_query(str_path)
-                        .build()
-                        .expect("URI should be valid")
-                }
-            }
-        }
     }
 
     pub fn validate_http_address(uri: Uri) -> Result<(), UnitClientError> {
@@ -229,7 +110,7 @@ impl ControlSocket {
         let file_type = metadata.file_type();
         if !file_type.is_socket() {
             return Err(UnitClientError::UnixSocketAddressError {
-                source: std::io::Error::new(std::io::ErrorKind::Other, "Control socket path is not a socket"),
+                source: std::io::Error::other("Control socket path is not a socket"),
                 control_socket_address: socket.to_string_lossy().to_string(),
             });
         }
@@ -303,7 +184,32 @@ impl ControlSocket {
                 control_socket_address: address,
             })?;
         let authority = parsed_uri.authority().expect("Authority should not be None");
-        let expected_port = if is_https { HTTPS.port() } else { HTTP.port() };
+        let refuse = |message: &str| UnitClientError::TcpSocketAddressParseError {
+            message: message.to_string(),
+            control_socket_address: http_address.clone(),
+        };
+        // The http crate reads a port it cannot parse, such as 99999, as no
+        // port at all, which would become port 80 below.
+        let port_text = authority
+            .as_str()
+            .rsplit_once(':')
+            .map(|(_, port)| port)
+            .filter(|port| !port.contains(']'));
+        if port_text.is_some() && authority.port_u16().is_none() {
+            return Err(refuse("the port is not a number from 1 to 65535"));
+        }
+        if authority.port_u16() == Some(0) {
+            return Err(refuse("the port is not a number from 1 to 65535"));
+        }
+        if authority.as_str().contains('@') {
+            return Err(refuse("a control address takes no user name or password"));
+        }
+        // unitctl sends its own request paths; a prefix such as
+        // http://host:8080/unit would be dropped without a word.
+        if !matches!(parsed_uri.path(), "" | "/") || parsed_uri.query().is_some() {
+            return Err(refuse("a control address takes no path or query"));
+        }
+        let expected_port = if is_https { 443 } else { 80 };
         let normalized_authority = match authority.port_u16() {
             Some(_) => authority.to_owned(),
             None => {
@@ -327,54 +233,31 @@ impl ControlSocket {
         Ok(normalized_uri)
     }
 
-    /// Flexibly parse a textual representation of a socket address
+    /// Parses a control address: "unix:PATH", "unix://PATH", "unix:@NAME"
+    /// or "@NAME" for the abstract namespace, an absolute or "./" path, or
+    /// a TCP address with an optional http:// or https:// scheme.
     pub fn parse_address<S: Into<String>>(socket_address: S) -> Result<Self, UnitClientError> {
-        let full_socket_address: String = socket_address.into();
-        let socket_prefix = "unix:";
-        let socket_uri_prefix = "unix://";
-        let mut buf = String::with_capacity(socket_prefix.len());
-        for (i, c) in full_socket_address.char_indices() {
-            // Abstract unix socket with no prefix
-            if i == 0 && c == '@' {
-                return Ok(UnixLocalAbstractSocket(full_socket_address[1..].to_string()));
-            }
-            buf.push(c);
-            // Unix socket with prefix
-            if i == socket_prefix.len() - 1 && buf.eq(socket_prefix) {
-                let path_text = full_socket_address[socket_prefix.len()..].to_string();
-                // Return here if this URI does not have a scheme followed by double slashes
-                if !path_text.starts_with("//") {
-                    return match path_text.strip_prefix('@') {
-                        Some(name) => Ok(UnixLocalAbstractSocket(name.to_string())),
-                        None => {
-                            let path = PathBuf::from(path_text);
-                            Ok(UnixLocalSocket(path))
-                        }
-                    };
-                }
-            }
+        let address: String = socket_address.into();
 
-            // Unix socket with URI prefix
-            if i == socket_uri_prefix.len() - 1 && buf.eq(socket_uri_prefix) {
-                let uri = Uri::try_from(full_socket_address.as_str()).map_err(|error| {
-                    UnitClientError::TcpSocketAddressParseError {
-                        message: error.to_string(),
-                        control_socket_address: full_socket_address.clone(),
-                    }
-                })?;
-                return ControlSocket::try_from(uri);
-            }
+        let unix = address
+            .strip_prefix("unix://")
+            .or_else(|| address.strip_prefix("unix:"))
+            .or_else(|| address.starts_with('@').then_some(address.as_str()));
+        if let Some(rest) = unix {
+            return Ok(match rest.strip_prefix('@') {
+                Some(name) => UnixLocalAbstractSocket(name.to_string()),
+                None => UnixLocalSocket(PathBuf::from(rest)),
+            });
         }
 
         /* Sockets on Windows are not supported, so there is no need to check
          * if the socket address is a valid path, so we can do this shortcut
          * here to see if a path was specified without a unix: prefix. */
-        if buf.starts_with(MAIN_SEPARATOR) {
-            let path = PathBuf::from(buf);
-            return Ok(UnixLocalSocket(path));
+        if address.starts_with(MAIN_SEPARATOR) || address.starts_with("./") || address.starts_with("../") {
+            return Ok(UnixLocalSocket(PathBuf::from(address)));
         }
 
-        let uri = Self::normalize_and_parse_http_address(buf)?;
+        let uri = Self::normalize_and_parse_http_address(address)?;
         Self::tcp_socket(uri)
     }
 
@@ -412,14 +295,14 @@ mod tests {
 
     impl Display for TempSocket {
         fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-            write!(f, "unix:{}", self.socket_path.to_string_lossy().to_string())
+            write!(f, "unix:{}", self.socket_path.to_string_lossy())
         }
     }
 
     impl Drop for TempSocket {
         fn drop(&mut self) {
             self.shutdown()
-                .expect(format!("Unable to shutdown socket {}", self.socket_path.to_string_lossy()).as_str());
+                .unwrap_or_else(|_| panic!("Unable to shutdown socket {}", self.socket_path.to_string_lossy()));
         }
     }
 
@@ -436,52 +319,6 @@ mod tests {
     fn can_parse_socket_with_prefix() {
         let temp_socket = create_file_socket().expect("Unable to create socket");
         let control_socket = ControlSocket::try_from(temp_socket.to_string()).expect("Error parsing good socket path");
-        assert!(control_socket.is_local_socket(), "Not parsed as a local socket");
-        if let Err(e) = control_socket.validate() {
-            panic!("Socket should be valid: {}", e);
-        }
-    }
-
-    #[test]
-    fn can_parse_socket_from_uri() {
-        let temp_socket = create_file_socket().expect("Unable to create socket");
-        let uri: Uri = unix_uri(&temp_socket.socket_path, "");
-        let control_socket = ControlSocket::try_from(uri).expect("Error parsing good socket path");
-        assert!(control_socket.is_local_socket(), "Not parsed as a local socket");
-        if let Err(e) = control_socket.validate() {
-            panic!("Socket should be valid: {}", e);
-        }
-    }
-
-    #[test]
-    fn can_parse_socket_from_uri_text() {
-        let temp_socket = create_file_socket().expect("Unable to create socket");
-        let uri: Uri = unix_uri(&temp_socket.socket_path, "");
-        let control_socket = ControlSocket::parse_address(uri.to_string()).expect("Error parsing good socket path");
-        assert!(control_socket.is_local_socket(), "Not parsed as a local socket");
-        if let Err(e) = control_socket.validate() {
-            panic!("Socket for input text should be valid: {}", e);
-        }
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn can_parse_abstract_socket_from_uri() {
-        let temp_socket = create_abstract_socket().expect("Unable to create socket");
-        let uri: Uri = unix_uri(&temp_socket.socket_path, "");
-        let control_socket = ControlSocket::try_from(uri).expect("Error parsing good socket path");
-        assert!(control_socket.is_local_socket(), "Not parsed as a local socket");
-        if let Err(e) = control_socket.validate() {
-            panic!("Socket should be valid: {}", e);
-        }
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn can_parse_abstract_socket_from_uri_text() {
-        let temp_socket = create_abstract_socket().expect("Unable to create socket");
-        let uri: Uri = unix_uri(&temp_socket.socket_path, "");
-        let control_socket = ControlSocket::parse_address(uri.to_string()).expect("Error parsing good socket path");
         assert!(control_socket.is_local_socket(), "Not parsed as a local socket");
         if let Err(e) = control_socket.validate() {
             panic!("Socket should be valid: {}", e);
@@ -507,6 +344,18 @@ mod tests {
         assert!(control_socket.is_local_socket(), "Not parsed as a local socket");
         if let Err(e) = control_socket.validate() {
             panic!("Socket should be valid: {}", e);
+        }
+    }
+
+    #[test]
+    fn a_unix_uri_names_a_path_or_an_abstract_name() {
+        match ControlSocket::parse_address("unix:///run/unit/control.sock") {
+            Ok(UnixLocalSocket(path)) => assert_eq!(path, PathBuf::from("/run/unit/control.sock")),
+            other => panic!("expected a Unix socket, got {:?}", other.map(|s| s.to_string())),
+        }
+        match ControlSocket::parse_address("unix://@unit") {
+            Ok(UnixLocalAbstractSocket(name)) => assert_eq!(name, "unit"),
+            other => panic!("expected an abstract socket, got {:?}", other.map(|s| s.to_string())),
         }
     }
 
@@ -552,6 +401,43 @@ mod tests {
             assert!(!control_socket.is_local_socket(), "Not parsed as a local socket");
             if let Err(e) = control_socket.validate() {
                 panic!("Socket should be valid: {}", e);
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_addresses_it_would_change() {
+        for (address, reason) in [
+            ("127.0.0.1:99999", "the port is not a number from 1 to 65535"),
+            ("127.0.0.1:0", "the port is not a number from 1 to 65535"),
+            ("http://[::1]:70000", "the port is not a number from 1 to 65535"),
+            ("localhost:http", "the port is not a number from 1 to 65535"),
+            (
+                "http://user:secret@127.0.0.1:8080",
+                "a control address takes no user name or password",
+            ),
+            ("http://127.0.0.1:8080/unit", "a control address takes no path or query"),
+            ("http://127.0.0.1:8080/?a=b", "a control address takes no path or query"),
+        ] {
+            match ControlSocket::parse_address(address) {
+                Err(UnitClientError::TcpSocketAddressParseError { message, .. }) => {
+                    assert_eq!(message, reason, "{}", address)
+                }
+                other => panic!("{} should be refused, got {:?}", address, other.map(|s| s.to_string())),
+            }
+        }
+    }
+
+    #[test]
+    fn a_relative_path_is_a_unix_socket() {
+        for address in ["./control.sock", "../run/control.sock"] {
+            match ControlSocket::parse_address(address) {
+                Ok(UnixLocalSocket(path)) => assert_eq!(path, PathBuf::from(address)),
+                other => panic!(
+                    "{} should be a Unix socket, got {:?}",
+                    address,
+                    other.map(|s| s.to_string())
+                ),
             }
         }
     }
@@ -683,17 +569,6 @@ mod tests {
         match control_socket.validate() {
             Err(UnitClientError::UnixSocketNotFound { .. }) => {}
             other => panic!("expected UnixSocketNotFound, got {:?}", other),
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn abstract_socket_uri_round_trips() {
-        let control_socket = ControlSocket::try_from("unix:@unit-client-round-trip").expect("parse");
-        let uri = control_socket.create_uri_with_path("");
-        match ControlSocket::try_from(uri) {
-            Ok(UnixLocalAbstractSocket(name)) => assert_eq!(name, "unit-client-round-trip"),
-            other => panic!("expected an abstract socket, got {:?}", other),
         }
     }
 }

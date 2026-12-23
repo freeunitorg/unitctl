@@ -50,6 +50,12 @@ impl RuntimeFlags {
         self.get_flag_value("control")
     }
 
+    /// The address of the read-only status socket, "unitd --status ADDRESS"
+    /// (FreeUnit 1.38).  unitd opens one only when the flag is given.
+    pub fn status_socket_address(&self) -> Option<String> {
+        self.get_flag_value("status")
+    }
+
     pub fn pid_path(&self) -> Option<Box<Path>> {
         self.get_flag_value("pid")
             .map(PathBuf::from)
@@ -63,28 +69,47 @@ impl RuntimeFlags {
     }
 
     pub fn modules_directory(&self) -> Option<Box<Path>> {
-        self.get_flag_value("modules")
+        // "--modulesdir" since NGINX Unit 1.30; "--modules" is its old name.
+        self.get_flag_value("modulesdir")
+            .or_else(|| self.get_flag_value("modules"))
             .map(PathBuf::from)
             .map(PathBuf::into_boxed_path)
     }
 
     pub fn state_directory(&self) -> Option<Box<Path>> {
-        self.get_flag_value("state")
+        self.get_flag_value("statedir")
+            .or_else(|| self.get_flag_value("state"))
             .map(PathBuf::from)
             .map(PathBuf::into_boxed_path)
     }
 
     pub fn tmp_directory(&self) -> Option<Box<Path>> {
-        self.get_flag_value("tmp")
+        self.get_flag_value("tmpdir")
+            .or_else(|| self.get_flag_value("tmp"))
             .map(PathBuf::from)
             .map(PathBuf::into_boxed_path)
     }
+}
 
-    pub fn user(&self) -> Option<String> {
-        self.get_flag_value("user").map(String::from)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_status_socket_is_read_from_its_own_flag() {
+        let flags = RuntimeFlags::new(
+            "--no-daemon --control unix:/run/unit/control.sock --status-mode 0640 --status 127.0.0.1:9090",
+        );
+        assert_eq!(flags.status_socket_address().as_deref(), Some("127.0.0.1:9090"));
+        assert_eq!(
+            flags.control_api_socket_address().as_deref(),
+            Some("unix:/run/unit/control.sock")
+        );
     }
 
-    pub fn group(&self) -> Option<String> {
-        self.get_flag_value("group").map(String::from)
+    #[test]
+    fn no_status_flag_means_no_status_socket() {
+        let flags = RuntimeFlags::new("--no-daemon --status-mode 0640 --control 127.0.0.1:8080");
+        assert_eq!(flags.status_socket_address(), None);
     }
 }
