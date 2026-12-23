@@ -11,8 +11,9 @@ unitctl has its own versions, independent of FreeUnit. A release is a tag
    both exist, the token can be narrowed to `publish-update`, or replaced by
    crates.io Trusted Publishing for this repository.
 2. In the repository settings, under Environments, create `crates-io`, add
-   the token as its secret `CARGO_REGISTRY_TOKEN`, and, if you want a last
-   look before each publish, add yourself as a required reviewer.
+   the token as its secret `CARGO_REGISTRY_TOKEN`, limit its deployment
+   tags to `v*`, and, if you want a last look before each publish, add
+   yourself as a required reviewer.
 
 ## Each release
 
