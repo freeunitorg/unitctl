@@ -794,6 +794,7 @@ dependencies = [
  "clap",
  "colored_json",
  "custom_error",
+ "libc",
  "rustls-pki-types",
  "serde",
  "serde_json",

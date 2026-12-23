@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- `export -f FILE` creates the file readable by its owner only (0600), and
+  the `config.json` in it too: a configuration can hold secrets, such as an
+  application's `environment`. It used to be 0644. A symlink in place of the
+  file is refused instead of followed, so the export cannot be steered onto
+  another file.
+
 ### Changed
 - unitctl moved from `tools/unitctl` in freeunitorg/freeunit to its own
   repository, freeunitorg/unitctl, with its history.  Releases are tagged
@@ -65,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the same name is deleted. A bad file used to leave the server without
   that bundle.
 - `import` counted skipped and failed files as imported, and exited 0.
+- `export` no longer panics when the file cannot be created, or when the
+  reader of `export -f -` closes the pipe early (that one is not an error).
 - A file name with a space or a slash in `import` is percent-encoded in the
   certificate or module name.
 - `--wait-timeout-seconds` no longer reports a timeout when the last try

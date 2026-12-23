@@ -33,6 +33,10 @@ which = "8.0.2"
 walkdir = "2.4"
 tar = "0.4.41"
 
+[target.'cfg(unix)'.dependencies]
+# O_NOFOLLOW for the export file.  Already in the tree through other crates.
+libc = "0.2"
+
 [package.metadata.deb]
 copyright = "2022, F5; 2026, FreeUnit Community"
 license-file = ["../LICENSE", "0"]

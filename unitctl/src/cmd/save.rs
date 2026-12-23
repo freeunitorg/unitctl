@@ -3,8 +3,8 @@ use crate::unitctl::UnitCtl;
 use crate::unitctl_error::ControlSocketErrorKind;
 use crate::wait;
 use crate::UnitctlError;
-use std::fs::File;
-use std::io::stdout;
+use std::fs::{File, OpenOptions};
+use std::io::{self, stdout, ErrorKind, Write};
 use tar::{Builder, Header};
 use unit_client_rs::json_body;
 use unit_client_rs::unit_client::{UnitClient, UnitSerializableMap};
@@ -81,33 +81,55 @@ pub fn cmd(cli: &UnitCtl, filename: &String) -> Result<(), UnitctlError> {
     let mut control_sockets = wait::wait_for_sockets(cli)?;
     let client = UnitClient::new(control_sockets.pop().unwrap());
 
-    if !filename.ends_with(".tar") {
+    if filename != "-" && !filename.ends_with(".tar") {
         eprintln!("Warning: writing uncompressed tarball to {}", filename);
     }
 
     let current_config = prettify_or_keep(&send_empty_body_read_bytes(&client, "GET", "/config")?, "/config")?;
 
-    //let current_js_modules = send_empty_body_deserialize_response(&client, "GET", "/js_modules")
-    //    ?;
-
-    let mut conf_header = Header::new_gnu();
-    conf_header.set_size(current_config.len() as u64);
-    conf_header.set_mode(0o644);
-    conf_header.set_cksum();
-
-    // builder has a different type depending on output
-    if filename == "-" {
-        let mut ar = Builder::new(stdout());
-        ar.append_data(&mut conf_header, "config.json", current_config.as_slice())
-            .unwrap();
+    let written = if filename == "-" {
+        write_tar(stdout().lock(), &current_config)
     } else {
-        let file = File::create(filename).unwrap();
-        let mut ar = Builder::new(file);
-        ar.append_data(&mut conf_header, "config.json", current_config.as_slice())
-            .unwrap();
+        create_private(filename).and_then(|file| write_tar(file, &current_config))
+    };
+    match written {
+        // "unitctl export -f - | head" closes the pipe early: not an error.
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+        other => other.map_err(|source| UnitctlError::IoError { source }),
     }
+}
 
-    Ok(())
+/// The archive: one config.json.  A configuration can hold secrets, in an
+/// application's "environment" for one, so the member is 0600 like the file.
+fn write_tar(output: impl Write, config: &[u8]) -> io::Result<()> {
+    let mut header = Header::new_gnu();
+    header.set_size(config.len() as u64);
+    header.set_mode(0o600);
+    header.set_cksum();
+
+    let mut archive = Builder::new(output);
+    archive.append_data(&mut header, "config.json", config)?;
+    archive.into_inner()?.flush()
+}
+
+/// Opens the export file for writing, readable by its owner only when it
+/// is created.  A symlink in its place is refused rather than followed, so
+/// the export cannot be steered onto another file.
+fn create_private(filename: &str) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(filename).map_err(|error| {
+        #[cfg(unix)]
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            return io::Error::new(error.kind(), format!("{}: is a symlink, not followed", filename));
+        }
+        io::Error::new(error.kind(), format!("{}: {}", filename, error))
+    })
 }
 
 #[cfg(test)]
