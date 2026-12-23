@@ -237,13 +237,20 @@ fn is_unitd_command(command: &str) -> bool {
     !command.contains('\n') && command.split(' ').any(|word| word == "unitd")
 }
 
-/// True if a cgroup file names a Docker container: "docker-" and then 64
-/// ASCII letters or digits.  This is what the regex
-/// "docker-([a-zA-Z0-9]{64})" matched.
+/// The prefixes a container runtime puts before the 64-character id of a
+/// container in a cgroup path: Docker with the systemd driver
+/// ("docker-<id>.scope") and with the cgroupfs driver ("/docker/<id>"),
+/// containerd under Kubernetes, CRI-O and Podman.
+const CONTAINER_ID_PREFIXES: [&str; 5] = ["docker-", "/docker/", "cri-containerd-", "crio-", "libpod-"];
+
+/// True if a cgroup file names a container: one of the prefixes above and
+/// then 64 ASCII letters or digits.
 fn names_docker_container(cgroup: &str) -> bool {
-    cgroup.match_indices("docker-").any(|(start, prefix)| {
-        let id = &cgroup.as_bytes()[start + prefix.len()..];
-        id.len() >= 64 && id[..64].iter().all(u8::is_ascii_alphanumeric)
+    CONTAINER_ID_PREFIXES.iter().any(|prefix| {
+        cgroup.match_indices(prefix).any(|(start, prefix)| {
+            let id = &cgroup.as_bytes()[start + prefix.len()..];
+            id.len() >= 64 && id[..64].iter().all(u8::is_ascii_alphanumeric)
+        })
     })
 }
 
@@ -559,14 +566,9 @@ pub fn deploy_new_container(
 
 /* Returns either 64 char docker container ID or None */
 pub fn pid_is_dockerized(pid: u64) -> bool {
-    let cg_filepath = format!("/proc/{}/cgroup", pid);
-    match read_to_string(cg_filepath) {
-        Err(e) => {
-            eprintln!("{}", e);
-            false
-        }
-        Ok(contents) => names_docker_container(&contents),
-    }
+    // A process that ended since it was listed has no cgroup file; it is
+    // not in a container, and not worth a message.
+    read_to_string(format!("/proc/{}/cgroup", pid)).is_ok_and(|contents| names_docker_container(&contents))
 }
 
 #[cfg(test)]
@@ -601,6 +603,16 @@ mod tests {
         assert!(!names_docker_container(&format!("docker-{}", &id[..63])));
         assert!(!names_docker_container(&format!("docker-{}-{}", &id[..32], &id[..31])));
         assert!(!names_docker_container("0::/user.slice/user-1000.slice\n"));
+        // The cgroupfs driver, containerd under Kubernetes and Podman.
+        assert!(names_docker_container(&format!("12:pids:/docker/{}\n", id)));
+        assert!(names_docker_container(&format!(
+            "0::/kubepods.slice/kubepods-pod1.slice/cri-containerd-{}.scope\n",
+            id
+        )));
+        assert!(names_docker_container(&format!(
+            "0::/machine.slice/libpod-{}.scope\n",
+            id
+        )));
     }
 
     #[test]

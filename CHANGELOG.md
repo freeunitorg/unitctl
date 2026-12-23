@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file is refused instead of followed, so the export cannot be steered onto
   another file.
 
+- A unitd in another PID namespace, such as a root process in a container
+  run by containerd, CRI-O, Podman or Docker with the cgroupfs driver, is no
+  longer taken for the host's unitd. Only Docker with the systemd driver was
+  recognised, so such a process could receive `edit` and `execute` traffic.
+  unitctl compares the PID namespace and falls back to the cgroup file when
+  it cannot read it.
+
 ### Changed
 - unitctl moved from `tools/unitctl` in freeunitorg/freeunit to its own
   repository, freeunitorg/unitctl, with its history.  Releases are tagged
@@ -86,6 +93,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An error answer that a server sends before it has read the request body,
   such as a 413, is shown with its status. It was "Connection reset by
   peer".
+- `instances` shows the pids of the child processes. It showed the pid of
+  the main process once for each child.
+- A unitd that ended and was not reaped yet is not an instance.
+- The executable of `/opt/unitd-1.38/sbin/unitd` is that path, not
+  `/opt/unitd`.
+- `instances` names the control socket "API control socket"; it said "unix
+  socket" for a TCP address too.
 - `export` no longer panics when the file cannot be created, or when the
   reader of `export -f -` closes the pipe early (that one is not an error).
 - A file name with a space or a slash in `import` is percent-encoded in the

@@ -332,7 +332,7 @@ impl fmt::Display for UnitdInstance {
             writeln!(f, "{}", UNKNOWN)?;
         }
 
-        writeln!(f, "  API control unix socket: {}", socket_address)?;
+        writeln!(f, "  API control socket: {}", socket_address)?;
         if let Some(status_socket) = self.status_socket_address() {
             writeln!(f, "  API status socket (read-only): {}", status_socket)?;
         }
@@ -451,11 +451,7 @@ mod tests {
         assert_eq!(instance.status_socket_address().as_deref(), Some("127.0.0.1:9090"));
 
         let shown = instance.to_string();
-        assert!(
-            shown.contains("API control unix socket: none (--control none)"),
-            "{}",
-            shown
-        );
+        assert!(shown.contains("API control socket: none (--control none)"), "{}", shown);
         assert!(
             shown.contains("API status socket (read-only): 127.0.0.1:9090"),
             "{}",

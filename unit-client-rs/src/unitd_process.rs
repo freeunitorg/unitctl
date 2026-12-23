@@ -8,7 +8,7 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use std::collections::HashMap;
 use std::path::Path;
-use sysinfo::{Pid, Process, ProcessRefreshKind, System, UpdateKind, Users};
+use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessStatus, System, UpdateKind, Users};
 
 #[derive(Debug, Clone)]
 pub struct UnitdProcess {
@@ -38,6 +38,25 @@ impl Serialize for UnitdProcess {
         state.serialize_entry("child_pids", &self.child_pids)?;
         state.serialize_entry("container", &self.container)?;
         state.end()
+    }
+}
+
+/// True when the process runs in another PID namespace than unitctl: in a
+/// container.  A unitd in a Docker container is listed through the Docker
+/// API instead; one in another runtime is not listed, because the sockets
+/// its title names are in another file system.  A root process in a
+/// container passes the owner check below, so this check is what keeps it
+/// from answering for the host's unitd.
+#[cfg(target_os = "linux")]
+fn in_another_pid_namespace(pid: u32) -> bool {
+    match (
+        std::fs::read_link("/proc/self/ns/pid"),
+        std::fs::read_link(format!("/proc/{}/ns/pid", pid)),
+    ) {
+        (Ok(ours), Ok(theirs)) => ours != theirs,
+        // Reading the link of another user's process needs the right to
+        // trace it.  The cgroup file is readable by everyone.
+        _ => pid_is_dockerized(pid.into()),
     }
 }
 
@@ -97,10 +116,12 @@ impl UnitdProcess {
 
         unitd_processes
             .iter()
+            // A zombie is a unitd that ended and was not reaped yet.
+            .filter(|p| p.1.status() != ProcessStatus::Zombie)
             // Filter out child processes
             .filter(|p| {
                 #[cfg(target_os = "linux")]
-                if pid_is_dockerized(p.0.as_u32().into()) {
+                if in_another_pid_namespace(p.0.as_u32()) {
                     return false;
                 }
                 let parent_pid = p.1.parent();
@@ -125,12 +146,12 @@ impl UnitdProcess {
                     .collect();
                 let cmd: Vec<String> = process.cmd().iter().map(|s| s.to_string_lossy().into_owned()).collect();
                 let working_dir: Option<Box<Path>> = process.cwd().map(|p| p.to_path_buf().into_boxed_path());
-                let child_pids = unitd_processes
+                let mut child_pids = unitd_processes
                     .iter()
-                    .filter_map(|p| p.to_owned().1.parent())
-                    .filter(|parent_pid| parent_pid == pid)
-                    .map(|p| p.as_u32() as u64)
+                    .filter(|(_, child)| child.parent() == Some(*pid))
+                    .map(|(child_pid, _)| child_pid.as_u32() as u64)
                     .collect::<Vec<u64>>();
+                child_pids.sort_unstable();
 
                 let user = process
                     .user_id()

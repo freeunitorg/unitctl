@@ -103,7 +103,7 @@ $ unitctl instances
 No socket path provided - attempting to detect from running instance
 unitd instance [pid: 79489, version: 1.32.0]:
   Executable: /opt/unit/sbin/unitd
-  API control unix socket: unix:/opt/unit/control.unit.sock
+  API control socket: unix:/opt/unit/control.unit.sock
   Child processes ids: 79489, 79489
   Runtime flags: --no-daemon
   Configure options: --prefix=/opt/unit --user=elijah --group=elijah --openssl
