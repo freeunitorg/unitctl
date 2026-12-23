@@ -108,7 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such as a 413, is shown with its status. It was "Connection reset by
   peer".
 - `instances` shows the pids of the child processes. It showed the pid of
-  the main process once for each child.
+  the main process once for each child, and none at all for a unitd started
+  by root, whose controller and router run as another user.
 - A unitd that ended and was not reaped yet is not an instance.
 - The executable of `/opt/unitd-1.38/sbin/unitd` is that path, not
   `/opt/unitd`.

@@ -105,8 +105,6 @@ impl UnitdProcess {
                 let process_name = p.1.name();
                 UNITD_BINARY_NAMES.iter().any(|&name| process_name == name)
             })
-            // Trust only a unitd owned by root or by the current user.
-            .filter(|p| trusted_owner(p.1.user_id().map(|uid| *uid.clone()), current_uid))
             .collect::<HashMap<&Pid, &Process>>();
         // Without the user list, the user names are left empty.
         let users = Users::new_with_refreshed_list()
@@ -117,6 +115,11 @@ impl UnitdProcess {
             .iter()
             // A zombie is a unitd that ended and was not reaped yet.
             .filter(|p| p.1.status() != ProcessStatus::Zombie)
+            // Trust only a main process owned by root or by the current
+            // user: its title tells where the sockets are.  Its children
+            // are listed whoever owns them, since the controller and the
+            // router of a unitd started by root run as its --user.
+            .filter(|p| trusted_owner(p.1.user_id().map(|uid| *uid.clone()), current_uid))
             // Filter out child processes
             .filter(|p| {
                 #[cfg(target_os = "linux")]
