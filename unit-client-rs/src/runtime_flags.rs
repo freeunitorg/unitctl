@@ -69,19 +69,23 @@ impl RuntimeFlags {
     }
 
     pub fn modules_directory(&self) -> Option<Box<Path>> {
-        self.get_flag_value("modules")
+        // "--modulesdir" since NGINX Unit 1.30; "--modules" is its old name.
+        self.get_flag_value("modulesdir")
+            .or_else(|| self.get_flag_value("modules"))
             .map(PathBuf::from)
             .map(PathBuf::into_boxed_path)
     }
 
     pub fn state_directory(&self) -> Option<Box<Path>> {
-        self.get_flag_value("state")
+        self.get_flag_value("statedir")
+            .or_else(|| self.get_flag_value("state"))
             .map(PathBuf::from)
             .map(PathBuf::into_boxed_path)
     }
 
     pub fn tmp_directory(&self) -> Option<Box<Path>> {
-        self.get_flag_value("tmp")
+        self.get_flag_value("tmpdir")
+            .or_else(|| self.get_flag_value("tmp"))
             .map(PathBuf::from)
             .map(PathBuf::into_boxed_path)
     }

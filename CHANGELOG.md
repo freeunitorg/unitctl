@@ -122,6 +122,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `instances new` with an application path that is missing or not a
   directory says so. It said "All imports failed". It names `/var/run` as
   the mount of the socket directory; it said `/var/www`.
+- The build-time defaults of a unitd started without `--control`, `--pid`
+  and the other paths are read from `unitd --help`, which prints what
+  configure computed. unitctl used to guess `$prefix/control.unit.sock`,
+  which no FreeUnit build uses, and nothing without `--prefix`; it also took
+  `--logdir=` for `--log=` and `--statedir=` for `--state=`.
+- `--modulesdir`, `--statedir` and `--tmpdir` in the process title are read,
+  as well as their old names `--modules`, `--state` and `--tmp`.
 - `export` no longer panics when the file cannot be created, or when the
   reader of `export -f -` closes the pipe early (that one is not an error).
 - A file name with a space or a slash in `import` is percent-encoded in the
