@@ -66,6 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When several unitd run, no `-s` is given and stdin and stderr are a
   terminal, unitctl lists them (pid, version, owner, sockets, container) and
   asks which one to use. Elsewhere it lists them in the error, exit code 11.
+- `unitctl web` serves a page that draws the status of one unitd, live, on
+  `127.0.0.1:7080`. It reads only `GET /status` (and passes on `GET
+  /metrics`), through the status socket when unitd has one, with one request
+  per interval however many pages are open. It runs on plain threads, with no
+  async runtime, and checks the Host header against DNS rebinding.
 
 ### Removed
 - From the unit-client-rs API, as nothing used them: the `UnitStatus*`

@@ -12,7 +12,7 @@ extern crate unit_client_rs;
 use clap::Parser;
 use std::process::ExitCode;
 
-use crate::cmd::{applications, edit, execute as execute_cmd, import, instances, listeners, save, status};
+use crate::cmd::{applications, edit, execute as execute_cmd, import, instances, listeners, save, status, web};
 use crate::output_format::OutputFormat;
 use crate::unitctl::{Commands, UnitCtl};
 use crate::unitctl_error::{eprint_error, UnitctlError};
@@ -61,5 +61,7 @@ fn run(cli: &UnitCtl) -> Result<(), UnitctlError> {
         Commands::Listeners { output_format } => listeners::cmd(cli, *output_format),
 
         Commands::Export { filename } => save::cmd(cli, filename),
+
+        Commands::Web(args) => web::cmd(cli, args),
     }
 }

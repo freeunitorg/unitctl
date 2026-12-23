@@ -65,6 +65,12 @@ its subdirectories.
 Write the configuration as \fBconfig.json\fR in a tar archive, \fB\-\fR for
 stdout.  A new file is created with mode 0600.
 .TP
+.BR web " [\fB\-l\fR \fIADDRESS\fR:\fIPORT\fR] [\fB\-i\fR \fISECONDS\fR] [\fB\-\-allow\-host\fR \fINAME\fR]..."
+Serve a page that draws the status of unitd, live, by default on
+\fB127.0.0.1:7080\fR.  It reads only GET /status, from the status socket
+when there is one, and answers only to an IP address, \fBlocalhost\fR and
+the names given with \fB\-\-allow\-host\fR.
+.TP
 .BR execute " \fB\-m\fR \fIMETHOD\fR \fB\-p\fR \fIPATH\fR [\fB\-f\fR \fIFILE\fR]"
 Send any request to the control API.
 .SH ENVIRONMENT

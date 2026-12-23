@@ -136,6 +136,15 @@ pub(crate) enum Commands {
     #[command(about = "List all configured Unit applications")]
     Apps(ApplicationArgs),
 
+    #[command(
+        about = "Serve a page that draws the status of unitd",
+        long_about = "Serve a page that draws the status of unitd, live.\n\n\
+            It reads GET /status, from the read-only status socket when unitd has one \
+            (unitd --status), else from the control socket, and changes nothing. \
+            It listens on 127.0.0.1 unless told otherwise, and answers only to an IP \
+            address, localhost and the names given with --allow-host."
+    )]
+    Web(WebArgs),
     #[command(about = "Export the current configuration of Unit")]
     Export {
         #[arg(required = true, short = 'f', help = "tarball filename to save configuration to")]
@@ -176,6 +185,34 @@ pub enum InstanceCommands {
         #[arg(help = "Unitd image to deploy", default_value = DEFAULT_IMAGE)]
         image: String,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct WebArgs {
+    #[arg(
+        short = 'l',
+        long = "listen",
+        value_name = "ADDRESS:PORT",
+        default_value = "127.0.0.1:7080",
+        value_parser = crate::cmd::web::parse_listen_address,
+        help = "Where the page is served; port 0 picks a free one"
+    )]
+    pub listen: std::net::SocketAddr,
+    #[arg(
+        short = 'i',
+        long = "interval",
+        value_name = "SECONDS",
+        default_value = "2",
+        value_parser = clap::value_parser!(u8).range(1..=60),
+        help = "How often unitd is asked while a page is open"
+    )]
+    pub interval_seconds: u8,
+    #[arg(
+        long = "allow-host",
+        value_name = "NAME",
+        help = "Another host name the page may be opened by, such as the name of a proxy in front of it. Can be given more than once"
+    )]
+    pub allow_hosts: Vec<String>,
 }
 
 #[derive(Debug, Args)]

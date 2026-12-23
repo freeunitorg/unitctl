@@ -72,6 +72,7 @@ Commands:
   status     Get the current status of Unit
   listeners  List active listeners
   apps       List all configured Unit applications
+  web        Serve a page that draws the status of unitd
   export     Export the current configuration of Unit
   help       Print this message or the help of the given subcommand(s)
 
@@ -241,6 +242,34 @@ To do this, pass multiple values for the `-s` flag as shown below:
 ```
 $ unitctl -s '127.0.0.1:8001' -s /var/run/control.unit.sock status
 ```
+
+### Watch the status in a browser
+`unitctl web` serves a page that draws the status of one unitd, live: each
+application is a house, each of its processes a window that is lit while the
+process is busy, and the requests that wait for a process stand at the door.
+Charts below show the requests per second and the processes of each
+application over the last 300 samples, ten minutes at the default interval.
+The page is in English, or in Russian
+when the browser asks for it.
+
+```
+$ unitctl web
+Serving http://127.0.0.1:7080/ for unitd at unix:/run/unit/status.sock
+```
+
+It is part of the unitctl binary: no Docker, no Node, no files to install.
+
+- It reads `GET /status` only, from the status socket when unitd has one and
+  from the control socket otherwise, and passes it to the page as server-sent
+  events on `/events`. One request per interval (`-i`, 2 seconds by default)
+  serves every open page, and none is made while no page is open.
+- It answers `GET` and `HEAD` for its page, `/status`, `/metrics` (from the
+  status socket of FreeUnit 1.38) and `/events`, and nothing else. No path of
+  the control API that could change the configuration can be reached through
+  it.
+- It listens on `127.0.0.1:7080` (`-l` to change it) and answers only to an IP
+  address, `localhost` and the names given with `--allow-host`, so a web page
+  of another site cannot reach it by DNS rebinding.
 
 ### Send arbitrary configuration payloads to Unit
 Unitctl can accept custom request payloads and query given API endpoints with them.

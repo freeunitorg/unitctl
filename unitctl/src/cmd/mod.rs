@@ -6,3 +6,4 @@ pub(crate) mod instances;
 pub(crate) mod listeners;
 pub(crate) mod save;
 pub(crate) mod status;
+pub(crate) mod web;
