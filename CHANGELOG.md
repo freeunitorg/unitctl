@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+To be released as 2.0.0, the first release from this repository. The major
+version says that the library API of unit-client-rs changed (see Removed) and
+that unitctl no longer follows the FreeUnit version. The command line stays
+compatible, except where noted below.
+
 ### Security
 - `export -f FILE` creates the file readable by its owner only (0600), and
   the `config.json` in it too: a configuration can hold secrets, such as an
@@ -51,7 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory with more than one configuration file before it sends anything.
   It sends certificates and modules before the configuration.
 - An `import` with failed files exits non-zero, with "N of M imports
-  failed". An empty directory is "Nothing to import"., such as one with a space, is
+  failed". An empty directory is "Nothing to import".
+- An `execute` path that is not a valid URI path, such as one with a space, is
   an "HTTP error" instead of a panic.
 
 ### Added

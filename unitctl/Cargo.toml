@@ -1,12 +1,16 @@
 [package]
 name = "unitctl"
-description = "CLI interface to the FreeUnit Control API"
-version = "1.37.3"
-authors = ["Elijah Zupancic"]
+description = "Command-line client for the control API of FreeUnit (ex NGINX Unit): status, configuration, a live web page and an MCP server for agents"
+version = "2.0.0"
+authors = ["Elijah Zupancic", "FreeUnit contributors"]
 edition = "2021"
 rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/freeunitorg/unitctl"
+homepage = "https://github.com/freeunitorg/unitctl"
+readme = "../README.md"
+keywords = ["freeunit", "nginx-unit", "application-server", "mcp", "cli"]
+categories = ["command-line-utilities", "web-programming::http-server"]
 
 [[bin]]
 name = "unitctl"
@@ -26,7 +30,7 @@ serde_json = { version = "1.0", optional = false }
 rustls-pki-types = { version = "1.15", features = ["std"] }
 # default-features = false, or unitctl's own --no-default-features would not
 # reach unit-client-rs and TLS would stay on.
-unit-client-rs = { path = "../unit-client-rs", default-features = false }
+unit-client-rs = { path = "../unit-client-rs", version = "2.0.0", default-features = false }
 colored_json = "5.0.0"
 tempfile = "3.8"
 walkdir = "2.4"
