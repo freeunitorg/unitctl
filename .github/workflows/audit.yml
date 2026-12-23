@@ -1,0 +1,52 @@
+name: "Audit (cargo)"
+
+# Cargo.lock is checked against the RustSec advisory database.  The weekly
+# trigger is what makes this a gate: a new advisory can land against a lock
+# that nobody has touched, and without the schedule the audit would only run
+# when the lock changes.
+on:
+  pull_request:
+    paths:
+      - Cargo.lock
+      - '**/Cargo.toml'
+      # A change to this file must run this file.
+      - .github/workflows/audit.yml
+  push:
+    branches:
+      - main
+    paths:
+      - Cargo.lock
+      - '**/Cargo.toml'
+      - .github/workflows/audit.yml
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  audit:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: rustup update stable
+
+      # Prebuilt binary instead of `cargo install cargo-audit`, which would
+      # compile it from source on every run.
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-audit
+
+      # Without --deny warnings the command exits 0 on an unmaintained,
+      # unsound or yanked crate, so the job would pass while an advisory is
+      # open.
+      - name: Audit Cargo.lock
+        run: cargo audit --deny warnings --file Cargo.lock

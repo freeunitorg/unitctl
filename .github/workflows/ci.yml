@@ -1,0 +1,347 @@
+name: "Build & Release"
+
+on:
+  pull_request:
+  push:
+    # Path filters are not evaluated for tag pushes, so a release tag always
+    # builds.  Pull requests skip the build job (it runs the macOS legs), so
+    # main is where a change is first built for every published target.
+    branches:
+      - main
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  # Build weekly: a new Rust stable release that breaks the build shows up
+  # here instead of on the release tag.  It runs test, musl and build; the
+  # release job below skips it.
+  schedule:
+    - cron: '37 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      version:
+        type: string
+        description: "Tag to publish as a prerelease, for example v2.0.0-rc.1"
+        required: true
+
+# Default every job to read-only.  Only the release job writes to the
+# repository, and it raises its own permission below; a fork pull_request
+# build therefore never gets a write-scoped token.
+permissions:
+  contents: read
+
+concurrency:
+  # Cancel superseded runs for the same pull request.  Non-PR events fall back
+  # to the run id, which is unique, so a push is never grouped with another:
+  # Actions keeps only one PENDING run per group and would drop a queued commit
+  # even with cancel-in-progress false, which would break bisectability.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      MAKE: make
+      CARGO: cargo
+      VERSION:
+      SHORT_VERSION:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: linux-x86_64
+            os: ubuntu-26.04
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: rustup update stable
+      - run: rustup target add ${{ matrix.target }}
+
+      - name: Install cross
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cross
+
+      - run: ${{ env.MAKE }} list-targets
+
+      - name: Test ${{ matrix.os }}
+        run: ${{ env.MAKE }} test
+
+  musl:
+    # The only leg that compiles unitctl without the "tls" feature.  The
+    # feature-off code -- the #[cfg(not(feature = "tls"))] blocks and the test
+    # that an "https://" control socket is refused -- is built nowhere else, so
+    # without this job it can break and no run would say so.
+    #
+    # The musl target is also the one shipped without TLS, because TLS is what
+    # pulls in aws-lc-sys and its C toolchain.
+    #
+    # What this job does not cover: every runner has a gnu host, so a musl
+    # *host* -- "make release" on Alpine -- is not built here.  The make rule
+    # for that host is checked below instead, which is the part that can be
+    # checked without a musl runner.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: rustup update stable
+      - run: rustup target add x86_64-unknown-linux-musl
+
+      # The GNUmakefile drops the default features for a musl target, so this
+      # is the feature-off build.
+      - name: Make unitctl (x86_64-unknown-linux-musl)
+        run: make x86_64-unknown-linux-musl
+
+      # Assert on the binary, not on the build log.  Without TLS there is no
+      # aws-lc-sys, so the binary carries no aws_lc symbol.  The symbol count is
+      # checked first, because a stripped binary would make the aws_lc test pass
+      # while proving nothing.
+      #
+      # A program that links a C library needs an interpreter to load it, so the
+      # absence of a PT_INTERP segment is what says none was linked.  readelf
+      # names the segment; "file" would say "static-pie linked", which is that
+      # tool's wording and changes with the runner image.
+      - name: Check the binary carries no TLS stack
+        run: |
+          bin=target/x86_64-unknown-linux-musl/release/unitctl
+          file "$bin"
+          test "$(nm "$bin" | wc -l)" -gt 1000
+          ! nm "$bin" | grep -q aws_lc
+          ! readelf -lW "$bin" | grep -q INTERP
+
+      # The claim behind the musl build is that TLS is the only thing needing a
+      # C toolchain.  This runner has cc and cmake, so the job cannot show that
+      # a build works without them.  What it can show is that no crate which
+      # would use them is in the feature-off graph.  The line count guards
+      # against an empty tree passing the grep.
+      - name: Check no C-building crate is in the graph
+        run: |
+          tree=$(cargo tree --no-default-features \
+            --target x86_64-unknown-linux-musl --edges normal,build)
+          test "$(echo "$tree" | wc -l)" -gt 50
+          ! echo "$tree" | grep -E '(^|[^a-z-])(cc|cmake|aws-lc-sys) v'
+
+      # Run the host tests in the same feature state, so the feature-off
+      # branches are executed and not merely compiled.
+      - name: Test without the tls feature
+        run: cargo test --no-default-features
+
+      # The step above stays green if the refusal test is deleted or marked
+      # #[ignore].  Name the test and require that one test ran: a filter that
+      # matches nothing also reports "ok", with "0 passed".
+      - name: Check the https refusal test ran
+        run: |
+          cargo test --no-default-features -p unit-client-rs \
+            control_socket_address::tests::refuses_https_without_the_tls_feature \
+            -- --exact | tee result.log
+          grep -q 'test result: ok. 1 passed' result.log
+          rm result.log
+
+      # A native build on a musl host takes the same feature flag, by a
+      # different rule (GNUmakefile HOST_TARGET).  No runner has a musl host,
+      # so ask make what it would run.  Both directions are checked: a rule
+      # that always passed the flag would break every gnu build.
+      - name: Check the native musl build drops the feature too
+        run: |
+          make -n release HOST_TARGET=x86_64-unknown-linux-musl \
+            | grep -q -- '--no-default-features'
+          ! make -n release HOST_TARGET=x86_64-unknown-linux-gnu \
+            | grep -q -- '--no-default-features'
+
+  rust-version:
+    # Each crate builds with the Rust release its "rust-version" names, so a
+    # dependency update that raises the floor fails here and not in a distro
+    # build that pins an older toolchain.  A crate without "rust-version"
+    # fails the job.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: cargo check with each crate's rust-version
+        run: |
+          set -eu
+          cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | "\(.name) \(.rust_version // "")"' > "$RUNNER_TEMP/crates"
+          test -s "$RUNNER_TEMP/crates"
+          status=0
+          while read -r name version; do
+            if [ -z "$version" ]; then
+              echo "::error::$name declares no rust-version"
+              status=1
+              continue
+            fi
+            rustup toolchain install "$version" --profile minimal
+            if ! cargo "+$version" check --locked -p "$name"; then
+              echo "::error::$name does not build with Rust $version, its rust-version"
+              status=1
+            fi
+          done < "$RUNNER_TEMP/crates"
+          exit "$status"
+
+  build:
+    # The test job above checks a pull request build.  This job makes the
+    # published binaries, so it runs on a tag, a main push, the weekly
+    # check, or a manual dispatch only.  Keeping it off pull requests keeps
+    # the darwin legs off macOS runners on every unitctl PR.
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      MAKE: make
+      CARGO: cargo
+      VERSION:
+      SHORT_VERSION:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # These two entries produce the published binaries.  A newer image
+          # would link them against a newer glibc and stop them running on
+          # 24.04 and older, so they keep the older runner.
+          - build: linux-aarch64
+            os: ubuntu-24.04
+            target: aarch64-unknown-linux-gnu
+          - build: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          # The darwin entries make the published macOS binaries.  The
+          # Homebrew tap downloads them from the release.
+          - build: macos-aarch64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - build: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: rustup update stable
+      - run: rustup target add ${{ matrix.target }}
+
+      - name: Install cross
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cross
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: rust-${{ matrix.build }}
+          workspaces: . -> target
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+
+      # cross builds in its own image.  unitctl links no C TLS library
+      # (rustls with aws-lc-rs), so the image needs no packages: an apt
+      # pre-build here only made the build depend on the Ubuntu mirrors,
+      # which the xenial image of cross reaches through ubuntu.com.
+      - name: Build linux arm with cross
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: echo "CARGO=cross" >> $GITHUB_ENV
+
+      - name: Install macOS dependencies
+        if: startsWith(matrix.os, 'macos')
+        run: |
+          brew install make gnu-sed grep gawk
+          echo "MAKE=gmake" >> $GITHUB_ENV
+
+      - run: ${{ env.MAKE }} list-targets
+
+      - name: Make unitctl (${{ env.MAKE }}, ${{ matrix.target }})
+        run: ${{ env.MAKE }} ${{ matrix.target }}
+
+      # The asset names keep the form of the releases made in
+      # freeunitorg/freeunit (unitctl-1.37.3-<target>), which the Homebrew
+      # tap downloads: the "v" of the tag is dropped.
+      - name: Get the version from the tag
+        env:
+          REF_NAME: ${{ inputs.version || github.ref_name }}
+        run: |
+          version=$REF_NAME
+          short="${version#v}"
+          echo "$version"; echo "$short"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "SHORT_VERSION=$short" >> "$GITHUB_ENV"
+
+      - name: Generate sha256 sum
+        run: |
+          shasum -a 256 ./target/${{ matrix.target }}/release/unitctl > unitctl-${{ env.SHORT_VERSION }}-${{ matrix.target }}.sha256
+          mv ./target/${{ matrix.target }}/release/unitctl unitctl-${{ env.SHORT_VERSION }}-${{ matrix.target }}
+
+      # The weekly run checks that the build works; nothing consumes its
+      # artifacts, so it uploads none.  A main push and a tag keep them.
+      - name: Upload sha256 sum
+        if: github.event_name != 'schedule'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unitctl-${{ env.SHORT_VERSION }}-${{ matrix.target }}.sha256
+          path: unitctl-${{ env.SHORT_VERSION }}-${{ matrix.target }}.sha256
+
+      - name: Upload unitctl
+        if: github.event_name != 'schedule'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unitctl-${{ env.SHORT_VERSION }}-${{ matrix.target }}
+          path: unitctl-${{ env.SHORT_VERSION }}-${{ matrix.target }}
+
+  release:
+    # Publish a release for a tag, or a prerelease for workflow_dispatch.
+    # Never for the weekly schedule, which only checks that unitctl builds.
+    if: >-
+      github.event_name != 'schedule' &&
+      (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch')
+    needs: [build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    # The only job that writes to the repository: it creates a GitHub release
+    # (and its tag) via the GITHUB_TOKEN.  Artifact upload/download and the
+    # Rust cache used elsewhere go through the Actions runtime token, not this
+    # one, so no other job needs write.
+    permissions:
+      contents: write
+      id-token: write       # Sigstore certificate for the attestation
+      attestations: write   # store the attestation
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+
+      # The attestation takes its ref and commit from the run, so it is made
+      # only when the run's ref is the release tag.  A manual prerelease from
+      # main would be attested as main.
+      - name: Attest the provenance of the binaries
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8   # v4.2.2
+        with:
+          subject-path: unitctl-*
+
+      - name: Create GitHub release
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
+        with:
+          artifacts: "unitctl-*"
+          prerelease: ${{ github.event_name == 'workflow_dispatch' }}
+          tag: ${{ inputs.version || github.ref_name }}
+          # Without "commit", GitHub creates the new tag on the head of the
+          # default branch, not on the commit that triggered this run.
+          commit: ${{ github.sha }}
+          body: >
+            ## unitctl
+
+            Released binaries of unitctl, the command-line client for the
+            FreeUnit control API.  Each binary has a .sha256 file and a build
+            provenance attestation:
+            `gh attestation verify <file> --repo freeunitorg/unitctl`.
+
+
+            ## FreeUnit
+
+            For the FreeUnit application server (ex NGINX Unit) see the
+            [FreeUnit repository](https://github.com/freeunitorg/freeunit) and the
+            [FreeUnit releases](https://github.com/freeunitorg/freeunit/releases).
+
+          allowUpdates: true
