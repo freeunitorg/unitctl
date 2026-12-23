@@ -2,9 +2,10 @@
 //! or TLS over a TCP socket for an "https://" control address.
 
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::Duration;
 
 #[cfg(feature = "tls")]
 use std::sync::Arc;
@@ -50,6 +51,30 @@ impl Write for Connection {
     }
 }
 
+impl Connection {
+    /// Makes each read and write on the connection give up after `timeout`
+    /// instead of blocking for good.  The read or write then fails with
+    /// ErrorKind::WouldBlock or ErrorKind::TimedOut, depending on the
+    /// system.  None blocks, as a new socket does.
+    fn set_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            Connection::Unix(stream) => {
+                stream.set_read_timeout(timeout)?;
+                stream.set_write_timeout(timeout)
+            }
+            Connection::Tcp(stream) => {
+                stream.set_read_timeout(timeout)?;
+                stream.set_write_timeout(timeout)
+            }
+            #[cfg(feature = "tls")]
+            Connection::Tls(stream) => {
+                stream.sock.set_read_timeout(timeout)?;
+                stream.sock.set_write_timeout(timeout)
+            }
+        }
+    }
+}
+
 /// Connects to a Unix domain socket at a path in the file system.
 pub fn connect_unix(path: &Path) -> io::Result<Connection> {
     UnixStream::connect(path).map(Connection::Unix)
@@ -75,25 +100,55 @@ fn connect_abstract(_name: &str) -> io::Result<Connection> {
 }
 
 /// Connects to a control socket.
-pub fn connect(control_socket: &ControlSocket) -> io::Result<Connection> {
-    match control_socket {
-        ControlSocket::UnixLocalAbstractSocket(name) => connect_abstract(name),
-        ControlSocket::UnixLocalSocket(path) => connect_unix(path),
+///
+/// With a timeout, a TCP connect and then each read and write on the
+/// connection give up after it.  The TLS handshake is made by the first
+/// read or write, so it is bounded too.  Name resolution and a connect to a
+/// Unix socket are not bounded: the latter blocks only while the listen
+/// queue is full.  A zero timeout is the same as none.
+pub fn connect(control_socket: &ControlSocket, timeout: Option<Duration>) -> io::Result<Connection> {
+    let timeout = timeout.filter(|timeout| !timeout.is_zero());
+
+    let connection = match control_socket {
+        ControlSocket::UnixLocalAbstractSocket(name) => connect_abstract(name)?,
+        ControlSocket::UnixLocalSocket(path) => connect_unix(path)?,
         ControlSocket::TcpSocket(uri) => {
             let host = uri.host().unwrap_or_default();
             let port = uri.port_u16().unwrap_or(80);
             // http::Uri keeps the brackets of an IPv6 literal, and neither
             // the resolver nor a TLS server name takes them.
             let bare_host = host.trim_start_matches('[').trim_end_matches(']');
-            let stream = TcpStream::connect((bare_host, port))?;
+            let stream = connect_tcp(bare_host, port, timeout)?;
 
             match uri.scheme_str() {
                 #[cfg(feature = "tls")]
-                Some("https") => tls(bare_host, stream),
-                _ => Ok(Connection::Tcp(stream)),
+                Some("https") => tls(bare_host, stream)?,
+                _ => Connection::Tcp(stream),
             }
         }
+    };
+
+    connection.set_timeout(timeout)?;
+    Ok(connection)
+}
+
+/// Connects a TCP socket.  With a timeout, each address the host resolves
+/// to is tried for at most that long, in turn, as TcpStream::connect tries
+/// them without one.
+fn connect_tcp(host: &str, port: u16, timeout: Option<Duration>) -> io::Result<TcpStream> {
+    let Some(timeout) = timeout else {
+        return TcpStream::connect((host, port));
+    };
+
+    let mut last_error = None;
+    for address in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last_error = Some(error),
+        }
     }
+
+    Err(last_error.unwrap_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "could not resolve to any addresses")))
 }
 
 /// Wraps a TCP stream in TLS.  The roots are the system's, as
