@@ -2,15 +2,11 @@ use super::inputfile::InputFile;
 use super::UnitClient;
 use super::UnitSerializableMap;
 use super::UnitctlError;
-use crate::known_size::KnownSize;
 use rustls_pki_types::pem;
 use rustls_pki_types::pem::SectionKind;
-use std::collections::HashMap;
 use std::io::BufRead;
 use std::io::Cursor;
 use std::io::ErrorKind;
-use std::sync::atomic::AtomicUsize;
-use unit_client_rs::unit_client::UnitClientError;
 
 /// Send a configuration file to the unit server.
 ///
@@ -27,8 +23,7 @@ pub fn send_config_deserialize_response(
 ) -> Result<UnitSerializableMap, UnitctlError> {
     let (mime_type, body) = input_file.to_config_body()?;
 
-    streaming_upload_deserialize_response(client, method, path, Some(mime_type), body)
-        .map_err(|e| UnitctlError::UnitClientError { source: e })
+    upload(client, method, path, Some(&mime_type), &body)
 }
 
 /// Send an empty body to the unit server
@@ -53,30 +48,25 @@ pub fn send_pem_deserialize_response(
     path: &str,
     bytes: Vec<u8>,
 ) -> Result<UnitSerializableMap, UnitctlError> {
-    streaming_upload_deserialize_response(
-        client,
-        method,
-        path,
-        Some("application/x-pem-file".to_string()),
-        KnownSize::Vec(bytes),
-    )
-    .map_err(|e| UnitctlError::UnitClientError { source: e })
+    upload(client, method, path, Some("application/x-pem-file"), &bytes)
 }
 
-/// Name a PEM section for the tally below.
-///
-/// `None` means the section is not one this check knows, and the caller drops
-/// it.  Only the names ending in "Key" or "Certificate" are counted, so the
-/// other names are there to keep the section in the tally.
-fn section_name(kind: SectionKind) -> Option<&'static str> {
+/// What a PEM section counts as in the check below.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Certificate,
+    PrivateKey,
+    /// Known, but neither: a CRL, a public key, a CSR.
+    Other,
+}
+
+/// `None` means the section is not one this check knows, and the caller
+/// drops it.
+fn section(kind: SectionKind) -> Option<Section> {
     match kind {
-        SectionKind::Certificate => Some("X509Certificate"),
-        SectionKind::EcPrivateKey => Some("Sec1Key"),
-        SectionKind::Crl => Some("Crl"),
-        SectionKind::RsaPrivateKey => Some("Pkcs1Key"),
-        SectionKind::PrivateKey => Some("Pkcs8Key"),
-        SectionKind::PublicKey => Some("Unknown"),
-        SectionKind::Csr => Some("Unknown"),
+        SectionKind::Certificate => Some(Section::Certificate),
+        SectionKind::EcPrivateKey | SectionKind::RsaPrivateKey | SectionKind::PrivateKey => Some(Section::PrivateKey),
+        SectionKind::Crl | SectionKind::PublicKey | SectionKind::Csr => Some(Section::Other),
         // SectionKind is non-exhaustive.  A kind we do not name is dropped, so
         // a file that carries one is judged on its other sections alone.
         _ => None,
@@ -87,14 +77,14 @@ fn section_name(kind: SectionKind) -> Option<&'static str> {
 ///
 /// Reading stops at the first error.  The caller reports that error, so
 /// anything after it would not be looked at.
-fn read_pem_sections(rd: &mut dyn BufRead) -> Vec<Result<SectionKind, UnitctlError>> {
+fn read_pem_sections(rd: &mut dyn BufRead) -> Vec<Result<Section, UnitctlError>> {
     let mut sections = Vec::new();
 
     loop {
         match pem::from_buf(rd) {
             Ok(Some((kind, _data))) => {
-                if section_name(kind).is_some() {
-                    sections.push(Ok(kind));
+                if let Some(section) = section(kind) {
+                    sections.push(Ok(section));
                 }
             }
             Ok(None) => return sections,
@@ -116,53 +106,33 @@ fn pem_error(error: pem::Error) -> UnitctlError {
     }
 }
 
-/// Validate the contents of a PEM file
-fn validate_pem_items(pem_items: Vec<Result<SectionKind, UnitctlError>>) -> Result<(), UnitctlError> {
+/// Validate the contents of a PEM file: at least one certificate and one
+/// private key.
+fn validate_pem_items(pem_items: Vec<Result<Section, UnitctlError>>) -> Result<(), UnitctlError> {
+    let refuse = |message: &str| {
+        Err(UnitctlError::CertificateError {
+            message: message.to_string(),
+        })
+    };
     if pem_items.is_empty() {
-        let error = UnitctlError::CertificateError {
-            message: "No certificates found in file".to_string(),
-        };
-        return Err(error);
+        return refuse("No certificates found in file");
     }
 
-    let mut items_tally: HashMap<String, AtomicUsize> = HashMap::new();
-
-    for pem_item_result in pem_items {
-        let pem_item = pem_item_result?;
-        let key = section_name(pem_item).unwrap_or("Unknown").to_string();
-        if let Some(count) = items_tally.get_mut(key.clone().as_str()) {
-            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        } else {
-            items_tally.insert(key, AtomicUsize::new(1));
+    let (mut keys, mut certificates) = (0, 0);
+    for item in pem_items {
+        match item? {
+            Section::PrivateKey => keys += 1,
+            Section::Certificate => certificates += 1,
+            Section::Other => {}
         }
     }
 
-    let key_count = items_tally
-        .iter()
-        .filter(|(key, _)| key.ends_with("Key"))
-        .fold(0, |acc, (_, count)| {
-            acc + count.load(std::sync::atomic::Ordering::Relaxed)
-        });
-    let cert_count = items_tally
-        .iter()
-        .filter(|(key, _)| key.ends_with("Certificate"))
-        .fold(0, |acc, (_, count)| {
-            acc + count.load(std::sync::atomic::Ordering::Relaxed)
-        });
-
-    if key_count == 0 {
-        let error = UnitctlError::CertificateError {
-            message: "No private keys found in file".to_string(),
-        };
-        return Err(error);
+    if keys == 0 {
+        return refuse("No private keys found in file");
     }
-    if cert_count == 0 {
-        let error = UnitctlError::CertificateError {
-            message: "No certificates found in file".to_string(),
-        };
-        return Err(error);
+    if certificates == 0 {
+        return refuse("No certificates found in file");
     }
-
     Ok(())
 }
 
@@ -174,11 +144,11 @@ pub fn send_body_deserialize_response<RESPONSE: for<'de> serde::Deserialize<'de>
 ) -> Result<RESPONSE, UnitctlError> {
     match input_file {
         Some(input) => {
-            streaming_upload_deserialize_response(client, method, path, Some(input.mime_type()), input.try_into()?)
+            let body: Vec<u8> = input.try_into()?;
+            upload(client, method, path, Some(&input.mime_type()), &body)
         }
-        None => streaming_upload_deserialize_response(client, method, path, None, KnownSize::Empty),
+        None => upload(client, method, path, None, b""),
     }
-    .map_err(|e| UnitctlError::UnitClientError { source: e })
 }
 
 /// Read a document without decoding it.
@@ -193,21 +163,16 @@ pub fn send_empty_body_read_bytes(client: &UnitClient, method: &str, path: &str)
         .map_err(|e| UnitctlError::UnitClientError { source: e })
 }
 
-fn streaming_upload_deserialize_response<RESPONSE: for<'de> serde::Deserialize<'de>>(
+fn upload<RESPONSE: for<'de> serde::Deserialize<'de>>(
     client: &UnitClient,
     method: &str,
     path: &str,
-    mime_type: Option<String>,
-    read: KnownSize,
-) -> Result<RESPONSE, UnitClientError> {
-    // Materialize the body first so that Content-Length reflects actual bytes produced,
-    // not a potentially stale declared estimate; I/O errors are also surfaced here.
-    let body = read.into_body().map_err(|e| UnitClientError::IoError {
-        source: e,
-        socket: client.control_socket.to_string(),
-    })?;
-
-    client.send_request_and_deserialize_response(method, path, mime_type.as_deref(), &body)
+    mime_type: Option<&str>,
+    body: &[u8],
+) -> Result<RESPONSE, UnitctlError> {
+    client
+        .send_request_and_deserialize_response(method, path, mime_type, body)
+        .map_err(|e| UnitctlError::UnitClientError { source: e })
 }
 
 #[cfg(test)]

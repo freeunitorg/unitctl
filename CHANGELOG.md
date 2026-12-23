@@ -67,6 +67,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   terminal, unitctl lists them (pid, version, owner, sockets, container) and
   asks which one to use. Elsewhere it lists them in the error, exit code 11.
 
+### Removed
+- From the unit-client-rs API, as nothing used them: the `UnitStatus*`
+  structs, `ControlSocketScheme`, `ControlSocket::socket_scheme()` and
+  `create_uri_with_path()`, the conversions of a `ControlSocket` to and from
+  `http::Uri` and to `String` (use `to_string()`), `find_executable_path()`,
+  `UnitClientError::JsonError`, `UnitdProcess::environ` (never filled),
+  `RuntimeFlags::user()` and `group()`, and the configure-option helpers
+  `has_flag()`, `prefix_path()`, `debug_enabled()`, `openssl_enabled()`,
+  `default_user()` and `default_group()`.
+- The `unix://<hex>:0` form of a control address, a leftover of hyperlocal.
+  `unix://PATH` and `unix://@NAME` now name a path and an abstract socket.
+- The `hex`, `which` and `KnownSize` code and crates: unitctl sends every
+  body from memory.
+
 ### Fixed
 - A control socket in the abstract namespace (`unix:@name`) is reached.
   unitctl used to look for a file named `@name` and reported that the socket

@@ -146,7 +146,6 @@ fn parse_help_defaults(help: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unitd_instance;
     use crate::unitd_instance::UNITD_PATH_ENV_KEY;
 
     fn options(all_flags: &str) -> UnitdConfigureOptions {
@@ -236,9 +235,8 @@ unit options:
     #[test]
     #[ignore] // run this one manually - not in CI
     fn can_run_unitd() {
-        let specific_path = std::env::var(UNITD_PATH_ENV_KEY).map_err(|error| Box::new(error) as Box<dyn stdError>);
-        let unitd_path = unitd_instance::find_executable_path(specific_path);
-        let config_options = UnitdConfigureOptions::new(&unitd_path.unwrap());
+        let unitd_path = PathBuf::from(std::env::var_os(UNITD_PATH_ENV_KEY).expect("UNITD_PATH names a unitd binary"));
+        let config_options = UnitdConfigureOptions::new(&unitd_path);
         match config_options {
             Ok(options) => {
                 println!("{:?}", options)

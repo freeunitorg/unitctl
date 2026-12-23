@@ -24,7 +24,7 @@ pub(crate) fn cmd(cli: &UnitCtl, output_format: OutputFormat) -> Result<(), Unit
     if cli
         .control_socket_addresses
         .as_ref()
-        .map_or(false, |addrs| addrs.len() > 1)
+        .is_some_and(|addrs| addrs.len() > 1)
     {
         return Err(UnitctlError::ControlSocketError {
             kind: ControlSocketErrorKind::General,

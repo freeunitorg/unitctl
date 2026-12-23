@@ -27,8 +27,6 @@ custom_error! {pub UnitctlError
     NoSocketPathError = "Unable to detect socket path from running instance",
     ControlApiDisabledError {
         status_socket: String } = "The running instance has no control API (unitd --control none). Only `unitctl status` works, through its read-only status socket {status_socket}",
-    NoInputFileError = "No input file specified when required",
-    UiServerError { message: String } = "UI server error: {message}",
     UnitClientError { source: UnitClientError } = "Unit client error: {source}",
     SerializationError { message: String } = "Serialization error: {message}",
     DeserializationError { message: String } = "Deserialization error: {message}",
@@ -61,52 +59,18 @@ impl UnitctlError {
     }
 }
 
+/// Prints an error on stderr: its message, and advice where there is any.
 pub fn eprint_error(error: &UnitctlError) {
     match error {
-        UnitctlError::NoUnitInstancesError => {
-            eprintln!("No running unit instances found");
-        }
-        UnitctlError::MultipleUnitInstancesError { ref suggestion } => {
+        // The suggestion is the whole message, list of instances included.
+        UnitctlError::MultipleUnitInstancesError { suggestion } => {
             eprintln!("{}", suggestion);
         }
-        UnitctlError::NoSocketPathError => {
-            eprintln!("Unable to detect socket path from running instance");
-        }
-        UnitctlError::ControlApiDisabledError { .. } => {
-            eprintln!("{}", error);
-        }
-        UnitctlError::UnitClientError { source } => match source {
-            UnitClientError::SocketPermissionsError { .. } => {
-                eprintln!("{}", source);
-                eprintln!("Try running again with the same permissions as the unit control socket");
-            }
-            _ => {
-                eprintln!("Unit client error: {}", source);
-            }
-        },
-        UnitctlError::SerializationError { message } => {
-            eprintln!("Serialization error: {}", message);
-        }
-        UnitctlError::DeserializationError { message } => {
-            eprintln!("Deserialization error: {}", message);
-        }
-        UnitctlError::IoError { ref source } => {
-            eprintln!("IO error: {}", source);
-        }
-        UnitctlError::PathNotFound { path } => {
-            eprintln!("Path not found: {}", path);
-        }
-        UnitctlError::EditorError { message } => {
-            eprintln!("Error opening editor: {}", message);
-        }
-        UnitctlError::CertificateError { message } => {
-            eprintln!("Certificate error: {}", message);
-        }
-        UnitctlError::NoInputFileError => {
-            eprintln!("No input file specified when required");
-        }
-        UnitctlError::UiServerError { ref message } => {
-            eprintln!("UI server error: {}", message);
+        UnitctlError::UnitClientError {
+            source: source @ UnitClientError::SocketPermissionsError { .. },
+        } => {
+            eprintln!("{}", source);
+            eprintln!("Try running again with the same permissions as the unit control socket");
         }
         UnitctlError::UndecodableConfiguration {
             path, values, names, ..

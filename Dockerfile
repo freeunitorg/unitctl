@@ -21,7 +21,6 @@ RUN set -eux; \
         make \
         rpm \
         pkg-config \
-        libssl-dev \
         dpkg-dev \
         musl-dev \
         musl-tools \

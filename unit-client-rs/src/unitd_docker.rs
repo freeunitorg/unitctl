@@ -299,7 +299,7 @@ impl From<&ContainerSummary> for UnitdContainer {
                 ctr.image.clone().unwrap_or(String::from("unknown container")),
             ),
             command: ctr.command.clone(),
-            mounts: mounts,
+            mounts,
             platform: String::from("Docker"),
             details: None,
         }
@@ -310,55 +310,41 @@ impl From<&UnitdContainer> for UnitdProcess {
     fn from(ctr: &UnitdContainer) -> Self {
         let version = ctr.details.as_ref().and_then(|details| {
             details.config.as_ref().and_then(|conf| {
-                conf.labels.as_ref().and_then(|labels| {
-                    labels
-                        .get("org.opencontainers.image.version")
-                        .and_then(|version| Some(version.clone()))
-                })
+                conf.labels
+                    .as_ref()
+                    .and_then(|labels| labels.get("org.opencontainers.image.version").cloned())
             })
         });
-        let command = ctr.command.clone().and_then(|cmd| {
-            Some(format!(
+        let command = ctr.command.clone().map(|cmd| {
+            format!(
                 "{}{} [{}{}]",
                 "unit: main v",
-                version.or(Some(String::from(""))).unwrap(),
+                version.unwrap_or(String::from("")),
                 ctr.container_image,
                 ctr.rewrite_socket(
                     cmd.strip_prefix("/usr/local/bin/docker-entrypoint.sh")
-                        .or_else(|| Some(""))
-                        .unwrap()
+                        .unwrap_or("")
                         .to_string()
                 )
-            ))
+            )
         });
-        let mut cmds = vec![];
-        let _ = command.map_or((), |cmd| cmds.push(cmd));
         UnitdProcess {
-            all_cmds: cmds,
+            all_cmds: command.into_iter().collect(),
             binary_name: ctr.container_image.clone(),
             process_id: ctr
                 .details
                 .as_ref()
-                .and_then(|details| {
-                    details
-                        .state
-                        .as_ref()
-                        .and_then(|state| state.pid.and_then(|pid| Some(pid.clone() as u64)))
-                })
-                .or(Some(0 as u64))
-                .unwrap(),
+                .and_then(|details| details.state.as_ref().and_then(|state| state.pid.map(|pid| pid as u64)))
+                .unwrap_or(0_u64),
             executable_path: None,
-            environ: vec![],
             working_dir: ctr.details.as_ref().and_then(|details| {
-                details.config.as_ref().and_then(|conf| {
-                    Some(
-                        PathBuf::from(
-                            conf.working_dir
-                                .as_ref()
-                                .map_or(String::new(), |dir| ctr.host_path(dir.clone())),
-                        )
-                        .into_boxed_path(),
+                details.config.as_ref().map(|conf| {
+                    PathBuf::from(
+                        conf.working_dir
+                            .as_ref()
+                            .map_or(String::new(), |dir| ctr.host_path(dir.clone())),
                     )
+                    .into_boxed_path()
                 })
             }),
             child_pids: vec![],
@@ -427,10 +413,10 @@ impl UnitdContainer {
             .into_keys()
             .filter(|mp| cp.as_path().starts_with(mp))
             .collect::<Vec<_>>();
-        keys.sort_by_key(|a| 0 as isize - a.ancestors().count() as isize);
+        keys.sort_by_key(|a| 0_isize - a.ancestors().count() as isize);
 
         // either return translated path or original prefixed with "container"
-        if keys.len() > 0 {
+        if !keys.is_empty() {
             let mut matches = self.mounts[&keys[0]].clone().join(
                 cp.as_path()
                     .strip_prefix(keys[0].clone())
@@ -742,7 +728,7 @@ mod tests {
             command: None,
             platform: "test".to_string(),
             details: None,
-            mounts: mounts,
+            mounts,
         };
 
         assert_eq!(
@@ -770,7 +756,7 @@ mod tests {
             command: None,
             platform: "test".to_string(),
             details: None,
-            mounts: mounts,
+            mounts,
         };
 
         assert_eq!(

@@ -4,10 +4,7 @@ use crate::{wait, UnitctlError};
 use unit_client_rs::unit_client::UnitClient;
 
 pub(crate) fn cmd(cli: &UnitCtl, args: &ApplicationArgs) -> Result<(), UnitctlError> {
-    let clients: Vec<UnitClient> = wait::wait_for_sockets(cli)?
-        .into_iter()
-        .map(|sock| UnitClient::new(sock))
-        .collect();
+    let clients: Vec<UnitClient> = wait::wait_for_sockets(cli)?.into_iter().map(UnitClient::new).collect();
 
     for client in clients {
         match &args.command {

@@ -30,8 +30,6 @@ serde = { version = "1.0", features = ["derive"] }
 # wrongly.  It also keeps the server's member order in what unitctl prints.
 serde_json = { version = "1.0", features = ["preserve_order"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "user"] }
-hex = "0.4"
-which = "8.0"
 
 rustls = { version = "0.23.5", optional = true }
 # The roots for "https://": the system's, or the webpki roots if the system

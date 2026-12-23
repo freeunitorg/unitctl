@@ -66,7 +66,7 @@ struct Upload {
     format: UploadFormat,
 }
 
-pub fn cmd(cli: &UnitCtl, directory: &PathBuf) -> Result<(), UnitctlError> {
+pub fn cmd(cli: &UnitCtl, directory: &Path) -> Result<(), UnitctlError> {
     if !directory.exists() {
         return Err(UnitctlError::PathNotFound {
             path: directory.to_string_lossy().into(),
@@ -76,10 +76,7 @@ pub fn cmd(cli: &UnitCtl, directory: &PathBuf) -> Result<(), UnitctlError> {
     // Decide what to send before anything is sent.
     let uploads = find_uploads(directory)?;
 
-    let clients: Vec<_> = wait::wait_for_sockets(cli)?
-        .into_iter()
-        .map(|sock| UnitClient::new(sock))
-        .collect();
+    let clients: Vec<_> = wait::wait_for_sockets(cli)?.into_iter().map(UnitClient::new).collect();
 
     let mut total = 0;
     let mut failed = 0;

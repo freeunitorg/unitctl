@@ -16,10 +16,7 @@ pub(crate) fn cmd(
     method: &str,
     path: &str,
 ) -> Result<(), UnitctlError> {
-    let clients: Vec<_> = wait::wait_for_sockets(cli)?
-        .into_iter()
-        .map(|sock| UnitClient::new(sock))
-        .collect();
+    let clients: Vec<_> = wait::wait_for_sockets(cli)?.into_iter().map(UnitClient::new).collect();
 
     // The control API paths start with "/"; "config" means "/config".
     let path_trimmed = path.trim();

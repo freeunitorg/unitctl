@@ -15,7 +15,6 @@ pub struct UnitdProcess {
     pub binary_name: String,
     pub process_id: u64,
     pub executable_path: Option<Box<Path>>,
-    pub environ: Vec<String>,
     pub all_cmds: Vec<String>,
     pub working_dir: Option<Box<Path>>,
     pub child_pids: Vec<u64>,
@@ -139,11 +138,6 @@ impl UnitdProcess {
                 let process = *tuple.1;
                 let process_id: u64 = pid.as_u32().into();
                 let executable_path: Option<Box<Path>> = process.exe().map(|p| p.to_path_buf().into_boxed_path());
-                let environ: Vec<String> = process
-                    .environ()
-                    .iter()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .collect();
                 let cmd: Vec<String> = process.cmd().iter().map(|s| s.to_string_lossy().into_owned()).collect();
                 let working_dir: Option<Box<Path>> = process.cwd().map(|p| p.to_path_buf().into_boxed_path());
                 let mut child_pids = unitd_processes
@@ -166,7 +160,6 @@ impl UnitdProcess {
                     binary_name: process.name().to_string_lossy().into_owned(),
                     process_id,
                     executable_path,
-                    environ,
                     all_cmds: cmd,
                     working_dir,
                     child_pids,

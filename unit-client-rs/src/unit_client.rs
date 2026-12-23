@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::fmt::Debug;
 use std::io;
@@ -6,7 +5,6 @@ use std::time::Duration;
 
 use custom_error::custom_error;
 use http::uri::PathAndQuery;
-use serde::{Deserialize, Serialize};
 
 use crate::control_socket_address::ControlSocket;
 use crate::http1;
@@ -16,8 +14,6 @@ use crate::transport;
 const USER_AGENT: &str = concat!("Unit CLI/", env!("CARGO_PKG_VERSION"), "/rust");
 
 custom_error! {pub UnitClientError
-    JsonError { source: serde_json::Error,
-                path: String} = "JSON error [path={path}]: {source}",
     UnparseableBodyError { source: serde_json::Error,
                            path: String,
                            body: String} = "JSON error [path={path}]: {source}\n{body}",
@@ -397,41 +393,6 @@ impl UnitClient {
 /// `unitctl edit` presented a document shuffled differently each time.
 pub type UnitSerializableMap = serde_json::Map<String, serde_json::Value>;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct UnitStatus {
-    pub connections: UnitStatusConnections,
-    pub requests: UnitStatusRequests,
-    pub applications: HashMap<String, UnitStatusApplication>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct UnitStatusConnections {
-    #[serde(default)]
-    pub closed: usize,
-    #[serde(default)]
-    pub idle: usize,
-    #[serde(default)]
-    pub active: usize,
-    #[serde(default)]
-    pub accepted: usize,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct UnitStatusRequests {
-    #[serde(default)]
-    pub active: usize,
-    #[serde(default)]
-    pub total: usize,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct UnitStatusApplication {
-    #[serde(default)]
-    pub processes: HashMap<String, usize>,
-    #[serde(default)]
-    pub requests: HashMap<String, usize>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,13 +668,10 @@ mod tests {
         assert_eq!(encode_path_segment("a b/c%d"), "a%20b%2Fc%25d");
         assert_eq!(encode_path_segment("\u{e9}"), "%C3%A9");
 
-        // The result must make a URI for both kinds of control socket.
-        for address in ["unix:/tmp/control.unit.sock", "http://127.0.0.1:8080"] {
-            let socket = ControlSocket::try_from(address).expect("a valid address");
-            let path = format!("/control/applications/{}/restart", encode_path_segment("a b/\u{e9}"));
-            let uri = socket.create_uri_with_path(&path);
-            assert_eq!(uri.path(), "/control/applications/a%20b%2F%C3%A9/restart");
-        }
+        // The result must be a valid request target.
+        let path = format!("/control/applications/{}/restart", encode_path_segment("a b/\u{e9}"));
+        let target = PathAndQuery::try_from(path.as_str()).expect("a request target");
+        assert_eq!(target.path(), "/control/applications/a%20b%2F%C3%A9/restart");
     }
 
     /// A fake control API on a Unix domain socket.  It reads one request,

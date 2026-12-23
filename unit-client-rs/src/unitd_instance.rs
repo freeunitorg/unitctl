@@ -2,15 +2,16 @@ use crate::unit_client::UnitClientError;
 use crate::unitd_docker::UnitdContainer;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
-use std::error::Error as StdError;
+
+use std::fmt;
 use std::path::{Path, PathBuf};
-use std::{fmt, io};
-use which::which;
 
 use crate::runtime_flags::RuntimeFlags;
 use crate::unitd_configure_options::UnitdConfigureOptions;
 use crate::unitd_process::UnitdProcess;
 
+/// A unitd binary for the tests that run one; they are skipped without it.
+#[cfg(test)]
 pub const UNITD_PATH_ENV_KEY: &str = "UNITD_PATH";
 
 /// "unitd --control none" (FreeUnit 1.38) runs without a control API.
@@ -363,33 +364,6 @@ impl fmt::Display for UnitdInstance {
     }
 }
 
-pub fn find_executable_path(specific_path: Result<String, Box<dyn StdError>>) -> Result<PathBuf, Box<dyn StdError>> {
-    fn find_unitd_in_system_path() -> Vec<PathBuf> {
-        UNITD_BINARY_NAMES
-            .iter()
-            .map(which)
-            .filter_map(Result::ok)
-            .collect::<Vec<PathBuf>>()
-    }
-
-    match specific_path {
-        Ok(path) => Ok(PathBuf::from(path)),
-        Err(_) => {
-            let unitd_paths = find_unitd_in_system_path();
-            if unitd_paths.is_empty() {
-                let err_msg = format!(
-                    "Could not find unitd in system path or in UNITD_PATH environment variable. Searched for: {:?}",
-                    UNITD_BINARY_NAMES
-                );
-                let err = io::Error::new(io::ErrorKind::NotFound, err_msg);
-                Err(Box::from(err))
-            } else {
-                Ok(unitd_paths[0].clone())
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,7 +394,6 @@ mod tests {
             process_id: rng.next_u32() as u64,
             binary_name: binary_name.into(),
             executable_path: executable_path.map(|p| Box::from(Path::new(&p))),
-            environ: vec![],
             all_cmds: vec![],
             working_dir: Some(Box::from(Path::new("/opt/unit"))),
             child_pids: vec![],
@@ -495,13 +468,9 @@ mod tests {
 
     #[test]
     fn will_list_without_errors_valid_processes() {
-        let specific_path = std::env::var(UNITD_PATH_ENV_KEY).map_err(|error| Box::new(error) as Box<dyn StdError>);
-        let binding = match find_executable_path(specific_path) {
-            Ok(path) => path,
-            Err(error) => {
-                eprintln!("Could not find unitd executable path: {} - skipping test", error);
-                return;
-            }
+        let Some(binding) = std::env::var_os(UNITD_PATH_ENV_KEY).map(PathBuf::from) else {
+            eprintln!("{} names no unitd binary - skipping test", UNITD_PATH_ENV_KEY);
+            return;
         };
         let binary_name = binding
             .file_name()

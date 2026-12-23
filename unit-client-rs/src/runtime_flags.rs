@@ -89,14 +89,6 @@ impl RuntimeFlags {
             .map(PathBuf::from)
             .map(PathBuf::into_boxed_path)
     }
-
-    pub fn user(&self) -> Option<String> {
-        self.get_flag_value("user").map(String::from)
-    }
-
-    pub fn group(&self) -> Option<String> {
-        self.get_flag_value("group").map(String::from)
-    }
 }
 
 #[cfg(test)]
