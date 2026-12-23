@@ -88,7 +88,11 @@ Options:
           Print version
 ```
 
-- Can convert output to multiple different formats (plain JSON, highlighted JSON)
+`-t` before the command is `--wait-max-tries`; after a command that prints a
+document, such as `unitctl status -t json`, it is `--output-format`: `json`,
+`json-pretty` (the default, highlighted on a terminal) or `text`.
+
+- Can convert output to multiple different formats (plain JSON, highlighted JSON, text)
 - Syntactic highlighting of JSON output
 - Interpretation of Unit errors with (arguably more) useful error messages
 
@@ -98,16 +102,24 @@ It will pull information about the running Unit configuration
 (including how to access its control API) from the process information of
 each detected Unit process.
 
+The default output is JSON; `-t text` prints it for reading:
+
 ```
-$ unitctl instances
-No socket path provided - attempting to detect from running instance
-unitd instance [pid: 79489, version: 1.32.0]:
+$ unitctl instances -t text
+unitd instance [pid: 79489, version: 1.38.0]:
   Executable: /opt/unit/sbin/unitd
-  API control socket: unix:/opt/unit/control.unit.sock
-  Child processes ids: 79489, 79489
-  Runtime flags: --no-daemon
-  Configure options: --prefix=/opt/unit --user=elijah --group=elijah --openssl
+  Process working directory: /
+  Process ownership: name: root, uid: 0, gid: 0
+  Process effective ownership: name: root, uid: 0, gid: 0
+  API control socket: unix:/opt/unit/var/run/unit/control.unit.sock
+  API status socket (read-only): 127.0.0.1:9090
+  Child processes ids: 79491, 79492
+  Runtime flags: --no-daemon --status 127.0.0.1:9090
+  Configure options: --prefix=/opt/unit --openssl
 ```
+
+Without `--control` in the flags, the control socket is the build default
+that `unitd --help` prints.
 
 ### Start a new Unit process via docker
 Unitctl can launch new containers of FreeUnit.
@@ -120,11 +132,10 @@ The new containers will then be shown in a call to
 
 ```
 $ unitctl instances new /tmp/2 $(pwd) 'ghcr.io/freeunitorg/freeunit:latest-wasm'
-Pulling and starting a container from ghcr.io/freeunitorg/freeunit:latest-wasm
-Will mount /tmp/2 to /var/run for socket access
-Will mount /home/user/src/app to /www for application access
-Note: Container will be on host network
-
+> Pulling and starting a container from ghcr.io/freeunitorg/freeunit:latest-wasm
+> Will mount /home/user/src/app to /www for application access
+> Container will be on host network
+> Will mount /tmp/2 to /var/run for the control socket
 ```
 
 The subcommand `unitctl instances new` takes two arguments and an optional
@@ -186,7 +197,7 @@ of Unit at once. To do this, pass multiple values for the `-s` flag as
 shown below:
 
 ```
-$ unitctl -s '127.0.0.1:8001' -s /var/run/control.unit.sock app list
+$ unitctl -s '127.0.0.1:8001' -s /var/run/control.unit.sock apps list
 ```
 
 ### Lists active listeners from running Unit processes
@@ -194,8 +205,7 @@ Unitctl can query a given control API to fetch all configured
 listeners.
 
 ```
-unitctl listeners
-No socket path provided - attempting to detect from running instance
+$ unitctl listeners
 {
   "127.0.0.1:8080": {
     "pass": "routes"
@@ -222,7 +232,6 @@ used, as with FreeUnit 1.37.
 
 ```
 $ unitctl status -t json
-No socket path provided - attempting to detect from running instance
 {"connections":{"accepted":0,"active":0,"idle":0,"closed":0},"requests":{"total":0},"applications":{}}
 ```
 
@@ -310,9 +319,9 @@ Imported 3 files
 When some files fail, unitctl names each one and exits with code 99.
 
 ### Export configuration from a running Unit instance
-Unitctl will query a control API to fetch running configuration
-and NJS modules from a Unit process. Due to a technical limitation
-this output will not contain currently stored certificate bundles.
+Unitctl will query a control API to fetch the running configuration of a
+Unit process and write it as `config.json` in a tar archive. The archive
+holds neither the stored certificate bundles nor the NJS modules.
 The output is saved as a tarball at the filename given with the `-f`
 argument. Standard out may be used with `-f -` as shown in the
 following examples.

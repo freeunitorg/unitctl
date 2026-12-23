@@ -1,27 +1,88 @@
 .\" Manpage for unitctl
 .\"
-.TH UNITCTL "1" "2022-12-29" "%%VERSION%%" "unitctl"
+.TH UNITCTL "1" "2026-12-23" "%%VERSION%%" "unitctl"
 .SH NAME
-unitctl \- FreeUnit Control Utility
+unitctl \- command-line client for the FreeUnit control API
 .SH SYNOPSIS
-unitctl [\fI\,FLAGS\/\fR] [\fI\,OPTIONS\/\fR] [\fI\,FILE\/\fR]...
+.B unitctl
+[\fB\-s\fR \fIADDRESS\fR]... [\fB\-w\fR \fISECONDS\fR [\fB\-t\fR \fITRIES\fR]]
+\fICOMMAND\fR [\fIARGS\fR]
 .SH DESCRIPTION
-WRITE ME
-.
+.B unitctl
+talks to the control API of a running FreeUnit
+.BR unitd (8):
+it shows its status, its listeners and applications, edits, imports and
+exports its configuration, and sends any request to it.
+.PP
+Without
+.BR \-s ,
+it finds the running unitd by its process title and takes its sockets from
+the flags there, or from the build defaults that
+.B "unitd \-\-help"
+prints.  When several run and stdin and stderr are a terminal, it asks which
+one to use.
+.SH OPTIONS
+.TP
+.BR \-s ", " \-\-control\-socket\-address " " \fIADDRESS\fR
+The control socket: \fBunix:\fR\fIPATH\fR, an absolute or \fB./\fR path,
+\fBunix:@\fR\fINAME\fR for the abstract namespace (Linux), or a TCP address
+such as \fB127.0.0.1:8080\fR or \fBhttps://host:8443\fR.  Can be given more
+than once for the commands that read.
+.TP
+.BR \-w ", " \-\-wait\-timeout\-seconds " " \fISECONDS\fR
+Wait for unitd: try up to \fB\-t\fR times, \fISECONDS\fR apart, until the
+socket answers \fBGET /status\fR.  Each try gives up after \fISECONDS\fR, at
+least one.
+.TP
+.BR \-t ", " \-\-wait\-max\-tries " " \fITRIES\fR
+How many tries \fB\-w\fR makes.  Default 3.  After a command, \fB\-t\fR is
+\fB\-\-output\-format\fR instead.
+.SH COMMANDS
+.TP
+.B instances
+List the running unitd processes and containers.
+.B "instances new"
+\fISOCKET\fR \fIAPPDIR\fR [\fIIMAGE\fR] starts a FreeUnit container, by default
+\fBghcr.io/freeunitorg/freeunit:latest-minimal\fR.
+.TP
+.B status
+GET /status.  Uses the read-only status socket of a unitd started with
+\fB\-\-status\fR when there is one.
+.TP
+.BR listeners ", " "apps list" ", " "apps restart \fINAME\fR"
+Show the listeners, show the applications, restart an application.
+.TP
+.B edit
+Open the configuration in \fB$VISUAL\fR or \fB$EDITOR\fR and send it back
+when it changed.
+.TP
+.BR import " \fIDIR\fR"
+Send the certificates (\fB.pem\fR), NJS modules (\fB.js\fR) and the one
+configuration (\fB.json\fR, at the top of \fIDIR\fR) found in \fIDIR\fR and
+its subdirectories.
+.TP
+.BR export " \fB\-f\fR \fIFILE\fR"
+Write the configuration as \fBconfig.json\fR in a tar archive, \fB\-\fR for
+stdout.  A new file is created with mode 0600.
+.TP
+.BR execute " \fB\-m\fR \fIMETHOD\fR \fB\-p\fR \fIPATH\fR [\fB\-f\fR \fIFILE\fR]"
+Send any request to the control API.
+.SH ENVIRONMENT
+.TP
+.BR VISUAL ", " EDITOR
+The editor of \fBedit\fR, run through \fBsh \-c\fR.
+.TP
+.B NO_COLOR
+Print JSON without colours.
+.SH "EXIT STATUS"
+0 on success; 10 no unitd found; 11 several found and none chosen; 12 no
+socket found, or the control API is off (\fBunitd \-\-control none\fR); 13 the
+server or the connection failed; 14 \fB\-w\fR ran out of tries; 99 any other
+error.
 .SH "REPORTING BUGS"
 Report any issues on the project issue tracker at:
 .br
 \fB<https://github.com/freeunitorg/unitctl/issues>\fR
-.
-.SH ACKNOWLEDGEMENTS
-WRITE ME
-.
-.SH AUTHOR
-Elijah Zupancic \fB<e.zupancic@f5.com>\fR
-.
-.SH COPYRIGHT
-Copyright \(co 2022 F5. All Rights Reserved.
-.br
-License: Apache License 2.0 (Apache-2.0)
-.br
-Full License Text: <https://www.apache.org/licenses/LICENSE-2.0>
+.SH AUTHORS
+Written by Elijah Zupancic for NGINX Unit, and kept by the FreeUnit
+contributors.
