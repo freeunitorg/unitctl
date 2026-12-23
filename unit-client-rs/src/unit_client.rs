@@ -252,7 +252,7 @@ impl UnitClient {
         }
 
         let host = self.host();
-        http1::write_request(
+        let written = http1::write_request(
             &mut connection,
             &http1::Request {
                 method,
@@ -261,20 +261,39 @@ impl UnitClient {
                 headers: &headers,
                 body,
             },
-        )
-        .map_err(communication_error)?;
+        );
 
-        let response = http1::read_response(connection, method).map_err(communication_error)?;
+        // A server can answer before it has read the whole body, a 413 for
+        // one, and close the connection; the write then fails.  Its answer
+        // says more than "Connection reset by peer", so it is read first,
+        // and the write error is reported only when there is none.
+        let response = match (written, http1::read_response(connection, method)) {
+            (_, Ok(response)) => response,
+            (Err(error), Err(_)) | (Ok(()), Err(error)) => return Err(communication_error(error)),
+        };
         let status = http::StatusCode::from_u16(response.status)
             .map_err(|error| communication_error(io::Error::new(io::ErrorKind::InvalidData, error)))?;
         let length_hint = response.content_length().unwrap_or_default();
-        let body_bytes = response
-            .into_body_bytes(usize::try_from(length_hint).unwrap_or(usize::MAX))
-            .map_err(|error| UnitClientError::BodyReadError {
-                source: self.name_timeout(error),
-                control_socket_address: self.control_socket.to_string(),
-                path: path.to_string(),
-            })?;
+        let body_bytes = match response.into_body_bytes(usize::try_from(length_hint).unwrap_or(usize::MAX)) {
+            Ok(bytes) => bytes,
+            // An error answer whose body was cut short, as when the server
+            // closed the connection on a body it did not read: the status
+            // still says what happened.
+            Err(error) if !status.is_success() => {
+                return Err(UnitClientError::HttpResponseError {
+                    status,
+                    path: path.to_string(),
+                    body: format!("(the answer was cut short: {})", error),
+                })
+            }
+            Err(error) => {
+                return Err(UnitClientError::BodyReadError {
+                    source: self.name_timeout(error),
+                    control_socket_address: self.control_socket.to_string(),
+                    path: path.to_string(),
+                })
+            }
+        };
 
         if !status.is_success() {
             // The control API answers an error with "error" and, where they
@@ -607,6 +626,79 @@ mod tests {
 
         let request = server.join().expect("server thread");
         assert!(request.starts_with("GET /status "), "unexpected request: {:?}", request);
+    }
+
+    /// A peer that sends one byte every 300 ms answers each read in time,
+    /// so a socket timeout alone never fires.  The deadline of the request
+    /// must.
+    #[test]
+    fn a_trickling_answer_does_not_outlive_the_timeout() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n"
+                .iter()
+                .chain([b'x'; 100].iter())
+            {
+                if stream.write_all(&[*byte]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+
+        let control_socket = ControlSocket::try_from(format!("127.0.0.1:{}", port)).expect("address");
+        let client = UnitClient::new(control_socket).with_timeout(Duration::from_secs(1));
+        let started = Instant::now();
+        let result = client.send_request_and_collect_body("GET", "/status", None, &[]);
+        let took = started.elapsed();
+        let error = result.expect_err("the answer cannot finish within 1 s");
+        assert!(took < Duration::from_secs(3), "took {:?}", took);
+        assert!(error.to_string().contains("no answer within 1s"), "{}", error);
+    }
+
+    /// A server that refuses a request before reading its body closes the
+    /// connection, and the write fails; its answer must still be shown.
+    #[test]
+    fn an_answer_sent_before_the_body_was_read_is_shown() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"error":"Payload too large."}"#;
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 413 Payload Too Large\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .as_bytes(),
+            );
+            let _ = stream.flush();
+            // Close with unread data: the client's write gets a reset.
+            drop(stream);
+        });
+
+        let control_socket = ControlSocket::try_from(format!("127.0.0.1:{}", port)).expect("address");
+        let client = UnitClient::new(control_socket);
+        let big = vec![b' '; 32 * 1024 * 1024];
+        let error = client
+            .send_request_and_collect_body("PUT", "/config", Some("application/json"), &big)
+            .expect_err("a 413");
+        let text = error.to_string();
+        assert!(text.contains("413"), "{}", text);
     }
 
     #[test]

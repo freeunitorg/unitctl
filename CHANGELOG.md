@@ -78,6 +78,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without a word.
 - `-s ./control.sock` and `-s ../control.sock` are Unix sockets. They used to
   become `http://.:80/`.
+- `--wait-timeout-seconds` bounds each try as a whole. A server that sent one
+  byte every half second held a try for as long as it liked, because the
+  timeout applied to each read.
+- A response body is read up to 64 MiB, and at most 16 interim (1xx)
+  responses are taken. An endless body took all the memory of the machine.
+- An error answer that a server sends before it has read the request body,
+  such as a 413, is shown with its status. It was "Connection reset by
+  peer".
 - `export` no longer panics when the file cannot be created, or when the
   reader of `export -f -` closes the pipe early (that one is not an error).
 - A file name with a space or a slash in `import` is percent-encoded in the
