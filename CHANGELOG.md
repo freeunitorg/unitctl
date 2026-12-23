@@ -11,8 +11,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - unitctl moved from `tools/unitctl` in freeunitorg/freeunit to its own
   repository, freeunitorg/unitctl, with its history.  Releases are tagged
   `vX.Y.Z` there and no longer follow the FreeUnit version.
-
-### Changed
 - The generated OpenAPI client is gone, and with it the unit-openapi crate and
   the Java and Maven build step. `status`, `listeners` and `apps restart` send a
   plain GET, the way `apps list` already did.
