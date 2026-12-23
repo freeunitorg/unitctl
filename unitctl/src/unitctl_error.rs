@@ -37,6 +37,9 @@ custom_error! {pub UnitctlError
     PathNotFound { path: String } = "Path not found: {path}",
     UnknownInputFileType { path: String } = "Unknown input type for file: {path}",
     NoFilesImported = "All imports failed",
+    SomeImportsFailed { failed: usize, total: usize } = "{failed} of {total} imports failed",
+    NothingToImport { path: String } = "Nothing to import in {path}: no .json, .pem or .js file",
+    SeveralConfigurations { paths: String } = "Several configuration files, and each would replace the whole configuration: {paths}. Keep one",
     UndecodableConfiguration {
         path: String,
         members: String,

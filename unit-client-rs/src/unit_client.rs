@@ -100,7 +100,7 @@ pub struct UnitClient {
 /// unreserved characters is encoded, so an application name with a space,
 /// a slash or a byte that is not ASCII still makes a valid URI, and it stays
 /// one segment.  Unit decodes the path before it looks the name up.
-fn encode_path_segment(segment: &str) -> String {
+pub fn encode_path_segment(segment: &str) -> String {
     let mut encoded = String::with_capacity(segment.len());
 
     for byte in segment.bytes() {

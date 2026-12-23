@@ -40,22 +40,27 @@ pub fn send_empty_body_deserialize_response(
     send_body_deserialize_response(client, method, path, None)
 }
 
-/// Send the contents of a PEM file to the unit server
-pub fn send_and_validate_pem_data_deserialize_response(
+/// Check that a PEM bundle holds at least one certificate and one private
+/// key, before anything is sent.
+pub fn validate_pem(bytes: &[u8]) -> Result<(), UnitctlError> {
+    validate_pem_items(read_pem_sections(&mut Cursor::new(bytes)))
+}
+
+/// Send a PEM bundle that validate_pem() accepted.
+pub fn send_pem_deserialize_response(
     client: &UnitClient,
     method: &str,
     path: &str,
-    input_file: &InputFile,
+    bytes: Vec<u8>,
 ) -> Result<UnitSerializableMap, UnitctlError> {
-    let bytes: Vec<u8> = input_file.try_into()?;
-    {
-        let mut cursor = Cursor::new(&bytes);
-        validate_pem_items(read_pem_sections(&mut cursor))?;
-    }
-    let known_size = KnownSize::Vec((*bytes).to_owned());
-
-    streaming_upload_deserialize_response(client, method, path, Some(input_file.mime_type()), known_size)
-        .map_err(|e| UnitctlError::UnitClientError { source: e })
+    streaming_upload_deserialize_response(
+        client,
+        method,
+        path,
+        Some("application/x-pem-file".to_string()),
+        KnownSize::Vec(bytes),
+    )
+    .map_err(|e| UnitctlError::UnitClientError { source: e })
 }
 
 /// Name a PEM section for the tally below.
@@ -218,8 +223,7 @@ mod tests {
 
     /// Run the check a PEM upload goes through before it is sent.
     fn validate(pem: &str) -> Result<(), UnitctlError> {
-        let mut cursor = Cursor::new(pem.as_bytes());
-        validate_pem_items(read_pem_sections(&mut cursor))
+        validate_pem(pem.as_bytes())
     }
 
     fn error_message(pem: &str) -> String {

@@ -1,3 +1,4 @@
+use crate::unit_client::encode_path_segment;
 use std::collections::HashMap;
 use std::fs::read_to_string;
 use std::io::{self, BufRead, BufReader, Read};
@@ -177,7 +178,7 @@ impl Docker {
     }
 
     fn inspect_container(&self, name: &str) -> Result<ContainerInspectResponse, String> {
-        self.get_json("GET", &format!("/containers/{}/json", encode_query(name)), None)
+        self.get_json("GET", &format!("/containers/{}/json", encode_path_segment(name)), None)
     }
 
     /// Pulls an image and reports progress on stderr, one line for each
@@ -185,7 +186,7 @@ impl Docker {
     fn create_image(&self, image: &str) -> Result<(), String> {
         let response = self.request(
             "POST",
-            &format!("/images/create?fromImage={}", encode_query(image)),
+            &format!("/images/create?fromImage={}", encode_path_segment(image)),
             None,
         )?;
         report_pull_progress(response.body, &mut io::stderr())
@@ -227,22 +228,6 @@ fn report_pull_progress<R: Read, W: io::Write>(body: R, out: &mut W) -> io::Resu
     }
 
     Ok(())
-}
-
-/// Percent-encodes a query value or a path segment: every byte but the
-/// RFC 3986 unreserved characters.
-fn encode_query(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{:02X}", byte));
-        }
-    }
-
-    encoded
 }
 
 /// True if a container command runs unitd: one of its words, split on
@@ -544,7 +529,7 @@ pub fn deploy_new_container(
     // but start container requires a name
     let filters = serde_json::json!({ "id": [resp.id] }).to_string();
     let info = docker
-        .list_containers(&format!("?all=true&filters={}", encode_query(&filters)))
+        .list_containers(&format!("?all=true&filters={}", encode_path_segment(&filters)))
         .map_err(docker_error)?;
 
     let name = match info.first() {
@@ -557,7 +542,11 @@ pub fn deploy_new_container(
 
     // start our container
     docker
-        .request("POST", &format!("/containers/{}/start", encode_query(&name)), None)
+        .request(
+            "POST",
+            &format!("/containers/{}/start", encode_path_segment(&name)),
+            None,
+        )
         .and_then(|response| {
             response
                 .into_body_bytes(0)

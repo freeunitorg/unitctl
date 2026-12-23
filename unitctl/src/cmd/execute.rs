@@ -1,7 +1,7 @@
 use crate::inputfile::InputFile;
 use crate::requests::{
-    send_and_validate_pem_data_deserialize_response, send_body_deserialize_response, send_config_deserialize_response,
-    send_empty_body_deserialize_response,
+    send_body_deserialize_response, send_config_deserialize_response, send_empty_body_deserialize_response,
+    send_pem_deserialize_response, validate_pem,
 };
 use crate::unitctl::UnitCtl;
 use crate::wait;
@@ -71,7 +71,9 @@ fn send_and_deserialize(
                 send_config_deserialize_response(&client, method.as_str(), path, &input_file)
                 // TLS certificate data
             } else if input_file.is_pem_bundle() {
-                send_and_validate_pem_data_deserialize_response(&client, method.as_str(), path, &input_file)
+                let bytes: Vec<u8> = (&input_file).try_into()?;
+                validate_pem(&bytes)?;
+                send_pem_deserialize_response(&client, method.as_str(), path, bytes)
                 // A JS module: the bytes go up as they are, the way "import" sends them
             } else if input_file.is_javascript() {
                 send_body_deserialize_response(&client, method.as_str(), path, Some(&input_file))

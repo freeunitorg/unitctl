@@ -32,7 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A transport error names its cause, for example "Connection refused (os
   error 111)" or "invalid peer certificate: UnknownIssuer". It said
   "client error (Connect)" before.
-- An `execute` path that is not a valid URI path, such as one with a space, is
+- `import` reads the directory and its subdirectories, not deeper, and takes
+  the configuration only from the top of the directory. It refuses a
+  directory with more than one configuration file before it sends anything.
+  It sends certificates and modules before the configuration.
+- An `import` with failed files exits non-zero, with "N of M imports
+  failed". An empty directory is "Nothing to import"., such as one with a space, is
   an "HTTP error" instead of a panic.
 
 ### Added
@@ -52,6 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A control socket in the abstract namespace (`unix:@name`) is reached.
   unitctl used to look for a file named `@name` and reported that the socket
   was not found.
+- `import` no longer sends every `.json` file below the directory to
+  `/config`, recursively. An application tree under the directory, such as a
+  `node_modules/*/package.json`, replaced the whole configuration, and
+  `import` reported it as imported.
+- `import` and `execute` check a certificate bundle before the stored bundle
+  of the same name is deleted. A bad file used to leave the server without
+  that bundle.
+- `import` counted skipped and failed files as imported, and exited 0.
+- A file name with a space or a slash in `import` is percent-encoded in the
+  certificate or module name.
 - `--wait-timeout-seconds` no longer reports a timeout when the last try
   succeeds.
 - Without `-s`, `--wait-timeout-seconds` also waits for a unitd to start.

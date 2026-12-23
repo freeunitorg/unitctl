@@ -285,17 +285,27 @@ $ unitctl edit
 *Note:* This command does not support operating on multiple instances of Unit at once.
 
 ### Import configuration, certificates, and NJS modules from directory
-Unitctl will parse existing configuration, certificates, and NJS modules
-stored in a directory and convert them into a payload to reconfigure a
-given Unit daemon.
+Unitctl sends the certificates (`.pem`), NJS modules (`.js`) and the
+configuration (`.json`) stored in a directory to a running unitd: the
+certificates and modules first, then the configuration that names them.
+
+It reads the files of the directory and of its subdirectories, not deeper,
+so an application tree with `node_modules` below it is left alone. The
+configuration is read only from the top of the directory, and only one: each
+configuration file would replace the whole configuration, so a directory with
+two is refused before anything is sent. A certificate bundle is checked for a
+certificate and a private key before the stored bundle of the same name is
+replaced.
 
 ```
 $ unitctl import /opt/unit/config
-Imported /opt/unit/config/certificates/snake.pem -> /certificates/snake.pem
 Imported /opt/unit/config/hello.js -> /js_modules/hello.js
+Imported /opt/unit/config/certificates/snake.pem -> /certificates/snake.pem
 Imported /opt/unit/config/put.json -> /config
 Imported 3 files
 ```
+
+When some files fail, unitctl names each one and exits with code 99.
 
 ### Export configuration from a running Unit instance
 Unitctl will query a control API to fetch running configuration
