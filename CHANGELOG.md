@@ -104,6 +104,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   editor with arguments such as `code --wait` works, and BusyBox `vi` on
   Alpine is no longer run as `busybox FILE` ("applet not found"). `$EDITOR`
   used to come before `$VISUAL`, and the `which` crate is gone.
+- Every JSON document unitctl prints ends with a newline, so the answers of
+  two `-s` servers are two lines, not `}{`.
+- `-t text` prints one `path: value` line for each value, such as
+  `requests.total: 7`. It printed the Rust debug form of the document,
+  `Object {...}`.
+- An error writing the output is reported; a reader that closes the pipe
+  early, such as `head`, ends the output quietly.
+- `execute -m GET -f FILE` ignores the file as its message says. The file
+  used to be sent anyway.
+- `execute -p config` means `/config`. It failed with "HTTP error" and no
+  reason; "HTTP error" and "IO error" now name their cause.
+- `execute` shows a control character of a JS module as `?` when stdout is
+  a terminal, so a module cannot move the cursor or retitle the window.
 - `export` no longer panics when the file cannot be created, or when the
   reader of `export -f -` closes the pipe early (that one is not an error).
 - A file name with a space or a slash in `import` is percent-encoded in the

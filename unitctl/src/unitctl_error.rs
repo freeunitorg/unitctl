@@ -1,6 +1,5 @@
 use std::fmt::{Display, Formatter};
 use std::io::Error as IoError;
-use std::process::{ExitCode, Termination};
 use unit_client_rs::unit_client::UnitClientError;
 
 use custom_error::custom_error;
@@ -49,7 +48,7 @@ custom_error! {pub UnitctlError
 }
 
 impl UnitctlError {
-    pub fn exit_code(&self) -> i32 {
+    pub fn exit_code(&self) -> u8 {
         match self {
             UnitctlError::NoUnitInstancesError => 10,
             UnitctlError::MultipleUnitInstancesError { .. } => 11,
@@ -58,12 +57,6 @@ impl UnitctlError {
             UnitctlError::WaitTimeoutError => 14,
             _ => 99,
         }
-    }
-}
-
-impl Termination for UnitctlError {
-    fn report(self) -> ExitCode {
-        ExitCode::from(self.exit_code() as u8)
     }
 }
 

@@ -5,7 +5,8 @@ use crate::requests::{
 };
 use crate::unitctl::UnitCtl;
 use crate::wait;
-use crate::{eprint_error, OutputFormat, UnitctlError};
+use crate::{OutputFormat, UnitctlError};
+use std::io::IsTerminal;
 use unit_client_rs::unit_client::UnitClient;
 
 pub(crate) fn cmd(
@@ -20,28 +21,29 @@ pub(crate) fn cmd(
         .map(|sock| UnitClient::new(sock))
         .collect();
 
+    // The control API paths start with "/"; "config" means "/config".
     let path_trimmed = path.trim();
+    let path_absolute = if path_trimmed.starts_with('/') {
+        path_trimmed.to_string()
+    } else {
+        format!("/{}", path_trimmed)
+    };
     let method_upper = method.to_uppercase();
-    let input_file_arg = input_file
-        .as_ref()
-        .map(|file| InputFile::new(file, &path_trimmed.to_string()));
+    let mut input_file_arg = input_file.as_ref().map(|file| InputFile::new(file, &path_absolute));
 
-    if method_upper.eq("GET") && input_file.is_some() {
+    if method_upper.eq("GET") && input_file_arg.is_some() {
         eprintln!("Cannot use GET method with input file - ignoring input file");
+        input_file_arg = None;
     }
 
     for client in clients {
-        let _ = send_and_deserialize(
+        send_and_deserialize(
             client,
             method_upper.clone(),
             input_file_arg.clone(),
-            path_trimmed,
+            &path_absolute,
             output_format,
-        )
-        .map_err(|e| {
-            eprint_error(&e);
-            std::process::exit(e.exit_code());
-        });
+        )?;
     }
 
     Ok(())
@@ -54,12 +56,29 @@ fn send_and_deserialize(
     path: &str,
     output_format: &OutputFormat,
 ) -> Result<(), UnitctlError> {
-    let is_js_modules_dir = path.starts_with("/js_modules/") || path.starts_with("js_modules/");
+    let is_js_modules_dir = path.starts_with("/js_modules/");
 
     // If we are sending a GET request to a JS modules directory, we want to print the contents of the JS file
     // instead of the JSON response
     if method.eq("GET") && is_js_modules_dir && path.ends_with(".js") {
         let script = send_body_deserialize_response::<String>(&client, method.as_str(), path, input_file.as_ref())?;
+        // To a file or a pipe the module goes as it is.  On a terminal, a
+        // control character other than a line break or a tab could move
+        // the cursor or retitle the window, so it is shown as "?".
+        let script = if std::io::stdout().is_terminal() {
+            script
+                .chars()
+                .map(|c| {
+                    if c.is_control() && !matches!(c, '\n' | '\t' | '\r') {
+                        '?'
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        } else {
+            script
+        };
         println!("{}", script);
         return Ok(());
     }

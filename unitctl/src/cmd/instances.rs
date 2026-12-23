@@ -7,8 +7,8 @@ use unit_client_rs::control_socket_address::ControlSocket;
 use unit_client_rs::unitd_docker::deploy_new_container;
 use unit_client_rs::unitd_instance::UnitdInstance;
 
-pub(crate) fn cmd(args: InstanceArgs) -> Result<(), UnitctlError> {
-    if let Some(cmd) = args.command {
+pub(crate) fn cmd(args: &InstanceArgs) -> Result<(), UnitctlError> {
+    if let Some(cmd) = &args.command {
         match cmd {
             InstanceCommands::New {
                 ref socket,

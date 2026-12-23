@@ -28,7 +28,7 @@ custom_error! {pub UnitClientError
                     control_socket_address: String,
                     path: String} = "Body read error [control_socket_address={control_socket_address}, path={path}]: {source}",
     HttpRequestError { source: http::Error,
-                       path: String} = "HTTP error [path={path}]",
+                       path: String} = "HTTP error [path={path}]: {source}",
     HttpResponseError { status: http::StatusCode,
                         path: String,
                         body: String} = "HTTP response error [path={path}, status={status}]:\n{body}",
@@ -38,7 +38,7 @@ custom_error! {pub UnitClientError
                                 detail: String,
                                 location: String,
                                 suggestion: String} = "HTTP response error [path={path}, status={status}]:\n  Error: {error}\n  Detail: {detail}{location}{suggestion}",
-    IoError { source: io::Error, socket: String } = "IO error [socket={socket}]",
+    IoError { source: io::Error, socket: String } = "IO error [socket={socket}]: {source}",
     UnixSocketAddressError {
         source: io::Error,
         control_socket_address: String

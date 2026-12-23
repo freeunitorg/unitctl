@@ -5,6 +5,7 @@ extern crate serde;
 extern crate unit_client_rs;
 
 use clap::Parser;
+use std::process::ExitCode;
 
 use crate::cmd::{applications, edit, execute as execute_cmd, import, instances, listeners, save, status};
 use crate::output_format::OutputFormat;
@@ -22,33 +23,39 @@ mod unitctl;
 mod unitctl_error;
 mod wait;
 
-fn main() -> Result<(), UnitctlError> {
+fn main() -> ExitCode {
     let cli = UnitCtl::parse();
 
-    match cli.command {
+    match run(&cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprint_error(&error);
+            ExitCode::from(error.exit_code())
+        }
+    }
+}
+
+fn run(cli: &UnitCtl) -> Result<(), UnitctlError> {
+    match &cli.command {
         Commands::Instances(args) => instances::cmd(args),
 
-        Commands::Apps(ref args) => applications::cmd(&cli, args),
+        Commands::Apps(args) => applications::cmd(cli, args),
 
-        Commands::Edit { output_format } => edit::cmd(&cli, output_format),
+        Commands::Edit { output_format } => edit::cmd(cli, *output_format),
 
-        Commands::Import { ref directory } => import::cmd(&cli, directory),
+        Commands::Import { directory } => import::cmd(cli, directory),
 
         Commands::Execute {
-            ref output_format,
-            ref input_file,
-            ref method,
-            ref path,
-        } => execute_cmd::cmd(&cli, output_format, input_file, method, path),
+            output_format,
+            input_file,
+            method,
+            path,
+        } => execute_cmd::cmd(cli, output_format, input_file, method, path),
 
-        Commands::Status { output_format } => status::cmd(&cli, output_format),
+        Commands::Status { output_format } => status::cmd(cli, *output_format),
 
-        Commands::Listeners { output_format } => listeners::cmd(&cli, output_format),
+        Commands::Listeners { output_format } => listeners::cmd(cli, *output_format),
 
-        Commands::Export { ref filename } => save::cmd(&cli, filename),
+        Commands::Export { filename } => save::cmd(cli, filename),
     }
-    .map_err(|error| {
-        eprint_error(&error);
-        std::process::exit(error.exit_code());
-    })
 }
