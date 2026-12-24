@@ -222,6 +222,18 @@ pub struct WebArgs {
         help = "Another host name the page may be opened by, such as the name of a proxy in front of it. Can be given more than once"
     )]
     pub allow_hosts: Vec<String>,
+    #[arg(
+        long = "public",
+        help = "For a page anybody can open: hide the names of the applications, the socket and /metrics, and let the page poll instead of holding a connection"
+    )]
+    pub public: bool,
+    #[arg(
+        long = "show-app",
+        value_name = "NAME",
+        requires = "public",
+        help = "An application a public page may show. Can be given more than once"
+    )]
+    pub show_apps: Vec<String>,
 }
 
 #[derive(Debug, Args)]

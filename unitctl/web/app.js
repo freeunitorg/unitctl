@@ -134,19 +134,24 @@ function start(){
  document.title=T.title;$('title').textContent=T.title;mode(T.connecting);
  for(const[id,k]of[['k-busy','kBusy'],['k-idle','kIdle'],['k-boot','kBoot'],['k-wait','kWait'],['t-table','table'],['note','note']])$(id).textContent=T[k];
  let interval=2;
- fetch('about',{cache:'no-store'}).then(r=>r.json()).then(a=>{socket=String(a.socket);interval=a.interval;$('about').textContent=T.about(String(a.unitctl),socket)}).catch(()=>{});
+ const show=s=>{
+  if(!s||typeof s!='object'||!s.connections||!s.applications||typeof s.applications!='object'){mode(T.notStatus,1);return}
+  S.push(pack((performance.now()-t0)/1000,s));if(S.length>KEEP)S.shift();cur=S.length-1;
+  mode(T.live(socket||'…',interval));draw()};
  // EventSource reconnects by itself after a dropped stream, but gives up
  // for good after an answer that is not 200, such as the 503 unitctl sends
  // when too many pages are open: then try again after a while.
  const listen=()=>{const events=new EventSource('events');
- events.addEventListener('status',e=>{
-  let s;try{s=JSON.parse(e.data)}catch{s=null}
-  if(!s||typeof s!='object'||!s.connections||!s.applications||typeof s.applications!='object'){mode(T.notStatus,1);return}
-  S.push(pack((performance.now()-t0)/1000,s));if(S.length>KEEP)S.shift();cur=S.length-1;
-  mode(T.live(socket||'…',interval));draw()});
+ events.addEventListener('status',e=>{let s;try{s=JSON.parse(e.data)}catch{s=null}show(s)});
  events.addEventListener('failure',e=>{let f;try{f=JSON.parse(e.data).error}catch{f='?'}mode(T.failed(String(f)),1)});
  events.onerror=()=>{mode(T.lost,1);if(events.readyState===EventSource.CLOSED)setTimeout(listen,10000)}};
- listen();
+ // A public page, or one that unitd runs as its application, holds no
+ // connection: it asks again after each answer, and not while it is hidden.
+ const ask=async()=>{
+  if(!document.hidden)try{const r=await fetch('status',{cache:'no-store'}),s=await r.json();
+   if(r.ok)show(s);else mode(T.failed(String(s.error)),1)}catch{mode(T.lost,1)}
+  setTimeout(ask,interval*1000)};
+ fetch('about',{cache:'no-store'}).then(r=>r.json()).then(a=>{socket=String(a.socket);interval=a.interval;$('about').textContent=T.about(String(a.unitctl),socket);return a.stream!==false}).catch(()=>true).then(stream=>stream?listen():ask());
  let rw=0;new ResizeObserver(()=>{if(S.length&&rw!==innerWidth){rw=innerWidth;draw()}}).observe(document.body)}
 start();
 }

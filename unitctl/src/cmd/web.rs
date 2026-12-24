@@ -23,6 +23,7 @@
 use crate::unitctl::{UnitCtl, WebArgs};
 use crate::unitctl_error::UnitctlError;
 use crate::wait;
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -55,8 +56,7 @@ const UNITD_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Sent with every answer.  The page loads only its own script and style
 /// and talks only to this server; nothing caches the status.
-const COMMON_HEADERS: &str = "Connection: close\r\n\
-    Cache-Control: no-store\r\n\
+const COMMON_HEADERS: &str = "Cache-Control: no-store\r\n\
     X-Content-Type-Options: nosniff\r\n\
     Referrer-Policy: no-referrer\r\n\
     X-Frame-Options: DENY\r\n\
@@ -73,6 +73,19 @@ pub fn cmd(cli: &UnitCtl, args: &WebArgs) -> Result<(), UnitctlError> {
     }
     let socket = sockets.remove(0);
 
+    let interval = Duration::from_secs(args.interval_seconds.into());
+    let public = args.public.then(|| args.show_apps.clone());
+
+    // unitd started this process as an application of the type "external".
+    if std::env::var_os("NXT_UNIT_INIT").is_some() {
+        #[cfg(feature = "libunit")]
+        return crate::libunit::run(Web::new(socket, interval, &args.allow_hosts, public, false));
+        #[cfg(not(feature = "libunit"))]
+        return Err(UnitctlError::ServeError {
+            message: "this unitctl is built without libunit and cannot run as an application of unitd".to_string(),
+        });
+    }
+
     let listener = TcpListener::bind(args.listen).map_err(|error| UnitctlError::ServeError {
         message: format!("cannot listen on {}: {}", args.listen, error),
     })?;
@@ -86,17 +99,17 @@ pub fn cmd(cli: &UnitCtl, args: &WebArgs) -> Result<(), UnitctlError> {
         );
     }
 
-    let web = Arc::new(Web::new(
-        socket,
-        Duration::from_secs(args.interval_seconds.into()),
-        &args.allow_hosts,
-    ));
+    let stream = public.is_none();
+    let web = Arc::new(Web::new(socket, interval, &args.allow_hosts, public, stream));
     println!("Serving http://{}/ for unitd at {}", address, web.socket);
     serve(listener, web);
     Ok(())
 }
 
-struct Web {
+/// The body of /status, or why there is none.
+type Snapshot = Result<Arc<[u8]>, String>;
+
+pub(crate) struct Web {
     socket: ControlSocket,
     interval: Duration,
     /// Lower case, without a trailing dot.
@@ -105,14 +118,32 @@ struct Web {
     about: String,
     feed: Feed,
     connections: AtomicUsize,
+    /// Some for a page anybody can open: the applications it may show.
+    public: Option<Vec<String>>,
+    /// Whether /events is served.  Else the page polls /status.
+    stream: bool,
+    /// The last /status a polling page got, and when it was taken.
+    snapshot: Mutex<Option<(Instant, Snapshot)>>,
 }
 
 impl Web {
-    fn new(socket: ControlSocket, interval: Duration, allow_hosts: &[String]) -> Self {
+    fn new(
+        socket: ControlSocket,
+        interval: Duration,
+        allow_hosts: &[String],
+        public: Option<Vec<String>>,
+        stream: bool,
+    ) -> Self {
+        let shown = match (&public, allow_hosts.first()) {
+            (None, _) => socket.to_string(),
+            (Some(_), Some(name)) => name.clone(),
+            (Some(_), None) => "unitd".to_string(),
+        };
         let about = serde_json::json!({
             "unitctl": env!("CARGO_PKG_VERSION"),
-            "socket": socket.to_string(),
+            "socket": shown,
             "interval": interval.as_secs(),
+            "stream": stream,
         })
         .to_string();
 
@@ -123,8 +154,73 @@ impl Web {
             about,
             feed: Feed::default(),
             connections: AtomicUsize::new(0),
+            public,
+            stream,
+            snapshot: Mutex::new(None),
         }
     }
+
+    /// /status for a polling page.  unitd is asked at most once per
+    /// interval, however many pages poll: they wait for each other here.
+    fn snapshot(&self) -> Snapshot {
+        let mut last = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((taken, answer)) = last.as_ref() {
+            if taken.elapsed() < self.interval {
+                return answer.clone();
+            }
+        }
+        let answer = get(&self.socket, "/status").and_then(|body| match &self.public {
+            None => Ok(body.into()),
+            Some(shown) => public_status(&body, shown),
+        });
+        if let (Some(_), Err(error)) = (&self.public, &answer) {
+            eprintln!("unitctl web: {}", error);
+        }
+        // The reason can name a path of this machine.
+        let answer = match &self.public {
+            Some(_) => answer.map_err(|_| "no answer".to_string()),
+            None => answer,
+        };
+        *last = Some((Instant::now(), answer.clone()));
+        answer
+    }
+}
+
+/// What a public page may see of /status: the counters of the server and the
+/// named applications.  Built from the wanted members, so a member that a
+/// later FreeUnit adds stays hidden.
+fn public_status(body: &[u8], shown: &[String]) -> Snapshot {
+    let status: serde_json::Value = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    let number = |pointer: &str| status.pointer(pointer).and_then(serde_json::Value::as_u64);
+    let applications: serde_json::Map<String, serde_json::Value> = shown
+        .iter()
+        .filter_map(|name| {
+            let application = status.get("applications")?.get(name)?;
+            let count = |pointer: &str| application.pointer(pointer).and_then(serde_json::Value::as_u64);
+            Some((
+                name.clone(),
+                serde_json::json!({
+                    "processes": {
+                        "running": count("/processes/running"),
+                        "starting": count("/processes/starting"),
+                        "idle": count("/processes/idle"),
+                    },
+                    "requests": { "active": count("/requests/active") },
+                }),
+            ))
+        })
+        .collect();
+    let public = serde_json::json!({
+        "connections": {
+            "accepted": number("/connections/accepted"),
+            "active": number("/connections/active"),
+            "idle": number("/connections/idle"),
+            "closed": number("/connections/closed"),
+        },
+        "requests": { "total": number("/requests/total") },
+        "applications": applications,
+    });
+    Ok(public.to_string().into_bytes().into())
 }
 
 /// The last /status, as a server-sent event, and who waits for the next.
@@ -213,9 +309,7 @@ fn serve(listener: TcpListener, web: Arc<Web>) {
             let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
             let _ = respond(
                 &mut stream,
-                503,
-                "text/plain; charset=utf-8",
-                b"Too many connections\n",
+                &Response::new(503, TEXT, &b"Too many connections\n"[..]),
                 false,
             );
             continue;
@@ -297,11 +391,11 @@ fn status_event(socket: &ControlSocket) -> String {
     }
 }
 
-struct Request {
-    method: String,
-    path: String,
-    host: Option<String>,
-    cross_site: bool,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) host: Option<String>,
+    pub(crate) cross_site: bool,
 }
 
 /// Reads the request head within HEAD_TIMEOUT.  None when it is cut short,
@@ -384,77 +478,92 @@ fn close(mut stream: TcpStream) {
     }
 }
 
+/// An answer that is complete when it is sent: all but /events.
+pub(crate) struct Response {
+    pub(crate) status: u16,
+    content_type: &'static str,
+    pub(crate) body: Cow<'static, [u8]>,
+    extra_headers: &'static str,
+}
+
+impl Response {
+    fn new(status: u16, content_type: &'static str, body: impl Into<Cow<'static, [u8]>>) -> Self {
+        Response {
+            status,
+            content_type,
+            body: body.into(),
+            extra_headers: "",
+        }
+    }
+
+    /// All headers but those of the connection, each ending in CRLF.
+    pub(crate) fn headers(&self) -> String {
+        format!(
+            "Content-Type: {}\r\nContent-Length: {}\r\n{}{}",
+            self.content_type,
+            self.body.len(),
+            COMMON_HEADERS,
+            self.extra_headers
+        )
+    }
+}
+
+const TEXT: &str = "text/plain; charset=utf-8";
+const JSON: &str = "application/json";
+
 fn answer(stream: &mut TcpStream, web: &Web) -> io::Result<()> {
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    let text = "text/plain; charset=utf-8";
 
     let Some(request) = read_request(stream)? else {
-        return respond(stream, 400, text, b"Bad request\n", false);
+        return respond(stream, &Response::new(400, TEXT, &b"Bad request\n"[..]), false);
     };
-    if !host_allowed(request.host.as_deref(), &web.allowed_hosts) {
-        return respond(
-            stream,
-            403,
-            text,
-            b"unitctl web does not answer to this host name. Start it with --allow-host NAME to allow one.\n",
-            false,
-        );
+    match route(&request, web) {
+        Some(response) => respond(stream, &response, request.method == "HEAD"),
+        None => events(stream, web),
     }
-    let head_only = match request.method.as_str() {
-        "GET" => false,
-        "HEAD" => true,
-        _ => {
-            return respond_with(
-                stream,
-                405,
-                text,
-                b"unitctl web only reads\n",
-                false,
-                "Allow: GET, HEAD\r\n",
-            )
-        }
-    };
+}
+
+/// The answer to one request, however it came.  None stands for the stream
+/// of /events, which only the TCP server can hold.
+pub(crate) fn route(request: &Request, web: &Web) -> Option<Response> {
+    if !host_allowed(request.host.as_deref(), &web.allowed_hosts) {
+        return Some(Response::new(
+            403,
+            TEXT,
+            &b"unitctl web does not answer to this host name. Start it with --allow-host NAME to allow one.\n"[..],
+        ));
+    }
+    if !matches!(request.method.as_str(), "GET" | "HEAD") {
+        let mut response = Response::new(405, TEXT, &b"unitctl web only reads\n"[..]);
+        response.extra_headers = "Allow: GET, HEAD\r\n";
+        return Some(response);
+    }
 
     let path = request.path.split('?').next().unwrap_or_default();
     if request.cross_site && !matches!(path, "/" | "/index.html") {
-        return respond(stream, 403, text, b"Not for other sites\n", head_only);
+        return Some(Response::new(403, TEXT, &b"Not for other sites\n"[..]));
     }
 
-    let json = "application/json";
-    match path {
-        "/" | "/index.html" => respond(
-            stream,
-            200,
-            "text/html; charset=utf-8",
-            INDEX_HTML.as_bytes(),
-            head_only,
+    let from_unitd = |content_type, answer: Result<Vec<u8>, String>| match answer {
+        Ok(body) => Response::new(200, content_type, body),
+        Err(error) => Response::new(
+            502,
+            JSON,
+            serde_json::json!({ "error": error }).to_string().into_bytes(),
         ),
-        "/app.js" => respond(
-            stream,
-            200,
-            "text/javascript; charset=utf-8",
-            APP_JS.as_bytes(),
-            head_only,
-        ),
-        "/app.css" => respond(stream, 200, "text/css; charset=utf-8", APP_CSS.as_bytes(), head_only),
-        "/about" => respond(stream, 200, json, web.about.as_bytes(), head_only),
-        "/status" | "/metrics" => {
-            let content_type = if path == "/status" {
-                json
-            } else {
-                "text/plain; version=0.0.4; charset=utf-8"
-            };
-            match get(&web.socket, path) {
-                Ok(body) => respond(stream, 200, content_type, &body, head_only),
-                Err(error) => {
-                    let body = serde_json::json!({ "error": error }).to_string();
-                    respond(stream, 502, json, body.as_bytes(), head_only)
-                }
-            }
+    };
+    Some(match path {
+        "/" | "/index.html" => Response::new(200, "text/html; charset=utf-8", INDEX_HTML.as_bytes()),
+        "/app.js" => Response::new(200, "text/javascript; charset=utf-8", APP_JS.as_bytes()),
+        "/app.css" => Response::new(200, "text/css; charset=utf-8", APP_CSS.as_bytes()),
+        "/about" => Response::new(200, JSON, web.about.clone().into_bytes()),
+        "/status" => from_unitd(JSON, web.snapshot().map(|body| body.to_vec())),
+        "/metrics" if web.public.is_none() => {
+            from_unitd("text/plain; version=0.0.4; charset=utf-8", get(&web.socket, "/metrics"))
         }
-        "/events" if !head_only => events(stream, web),
-        _ => respond(stream, 404, text, b"Not found\n", head_only),
-    }
+        "/events" if web.stream && request.method == "GET" => return None,
+        _ => Response::new(404, TEXT, &b"Not found\n"[..]),
+    })
 }
 
 fn reason(status: u16) -> &'static str {
@@ -470,30 +579,16 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8], head_only: bool) -> io::Result<()> {
-    respond_with(stream, status, content_type, body, head_only, "")
-}
-
-fn respond_with(
-    stream: &mut TcpStream,
-    status: u16,
-    content_type: &str,
-    body: &[u8],
-    head_only: bool,
-    extra_headers: &str,
-) -> io::Result<()> {
+fn respond(stream: &mut TcpStream, response: &Response, head_only: bool) -> io::Result<()> {
     let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}{}\r\n",
-        status,
-        reason(status),
-        content_type,
-        body.len(),
-        COMMON_HEADERS,
-        extra_headers
+        "HTTP/1.1 {} {}\r\nConnection: close\r\n{}\r\n",
+        response.status,
+        reason(response.status),
+        response.headers()
     );
     stream.write_all(head.as_bytes())?;
     if !head_only {
-        stream.write_all(body)?;
+        stream.write_all(&response.body)?;
     }
     Ok(())
 }
@@ -502,10 +597,10 @@ fn respond_with(
 fn events(stream: &mut TcpStream, web: &Web) -> io::Result<()> {
     let Some(_listening) = Listening::start(&web.feed) else {
         // The page tries again after a while; see app.js.
-        return respond(stream, 503, "text/plain; charset=utf-8", b"Too many pages\n", false);
+        return respond(stream, &Response::new(503, TEXT, &b"Too many pages\n"[..]), false);
     };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n{}\r\nretry: 3000\n\n",
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n{}\r\nretry: 3000\n\n",
         COMMON_HEADERS
     );
     stream.write_all(head.as_bytes())?;
@@ -687,9 +782,55 @@ mod tests {
     fn start_web(socket: ControlSocket) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let web = Arc::new(Web::new(socket, Duration::from_secs(1), &[]));
+        let web = Arc::new(Web::new(socket, Duration::from_secs(1), &[], None, true));
         thread::spawn(move || serve(listener, web));
         address
+    }
+
+    #[test]
+    fn a_public_page_hides_what_it_was_not_told_to_show() {
+        let status = br#"{"modules":{"php":{"version":"8.5","lib":"/opt/x.so"}},
+            "connections":{"accepted":9,"active":2,"idle":1,"closed":6},"requests":{"total":40},
+            "applications":{"blog":{"processes":{"running":2,"starting":0,"idle":1},"requests":{"active":1},"later":"x"},
+            "secret":{"processes":{"running":1,"starting":0,"idle":1},"requests":{"active":0}}}}"#;
+        let shown = public_status(status, &["blog".to_string(), "gone".to_string()]).unwrap();
+        let shown: serde_json::Value = serde_json::from_slice(&shown).unwrap();
+        assert_eq!(
+            shown,
+            serde_json::json!({
+                "connections": {"accepted": 9, "active": 2, "idle": 1, "closed": 6},
+                "requests": {"total": 40},
+                "applications": {"blog": {"processes": {"running": 2, "starting": 0, "idle": 1}, "requests": {"active": 1}}},
+            })
+        );
+
+        let (socket, seen) = fake_unitd::start();
+        let name = socket.to_string();
+        let web = Web::new(socket, Duration::from_secs(60), &[], Some(Vec::new()), false);
+        let ask = |path: &str| {
+            route(
+                &Request {
+                    method: "GET".to_string(),
+                    path: path.to_string(),
+                    host: Some("localhost".to_string()),
+                    cross_site: false,
+                },
+                &web,
+            )
+            .unwrap()
+        };
+        assert!(!String::from_utf8_lossy(&ask("/about").body).contains(&name));
+        assert_eq!(ask("/metrics").status, 404);
+        assert_eq!(ask("/events").status, 404);
+        // Two visitors within one interval cost unitd one request.
+        assert_eq!(ask("/status").status, 200);
+        assert_eq!(ask("/status").status, 200);
+        assert_eq!(fake_unitd::requests(&seen), ["GET /status"]);
+
+        // The reason of a failure can name a path of the machine.
+        let nowhere = ControlSocket::try_from("unix:/nonexistent/secret.sock").unwrap();
+        let web = Web::new(nowhere, Duration::from_secs(1), &[], Some(Vec::new()), false);
+        assert_eq!(web.snapshot().unwrap_err(), "no answer");
     }
 
     fn send(address: SocketAddr, request: &str) -> String {

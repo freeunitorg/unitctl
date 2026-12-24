@@ -783,6 +783,7 @@ dependencies = [
 name = "unitctl"
 version = "2.0.0"
 dependencies = [
+ "cc",
  "clap",
  "colored_json",
  "custom_error",

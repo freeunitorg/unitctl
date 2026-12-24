@@ -22,6 +22,8 @@ mod cmd;
 #[cfg(test)]
 mod fake_unitd;
 mod inputfile;
+#[cfg(feature = "libunit")]
+mod libunit;
 mod output_format;
 mod pick;
 mod requests;

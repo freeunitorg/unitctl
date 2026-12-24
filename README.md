@@ -273,6 +273,37 @@ It is part of the unitctl binary: no Docker, no Node, no files to install.
   address, `localhost` and the names given with `--allow-host`, so a web page
   of another site cannot reach it by DNS rebinding.
 
+#### A page anybody can open
+
+`--public` shows the counters of the server and only the applications named
+with `--show-app`. It hides the socket and `/metrics`, and the page polls
+`/status` instead of holding a connection.
+
+A unitctl built with the feature `libunit` can also run as an application of
+the type `external`, without a port of its own:
+
+```
+$ make libunit-install                    # in the source of your FreeUnit
+$ LIBUNIT_PREFIX=/usr/local cargo build --release --features libunit
+```
+
+```json
+{
+    "type": "external",
+    "working_directory": "/",
+    "executable": "/usr/local/bin/unitctl",
+    "arguments": ["-s", "http://127.0.0.1:7080", "web", "--public",
+                  "--show-app", "blog", "--allow-host", "dash.example"],
+    "processes": {"max": 1, "spare": 0, "idle_timeout": 60}
+}
+```
+
+- Do not give the application access to the control socket. Point `-s` at a
+  status socket, or at a second `unitctl web` that listens on 127.0.0.1.
+- libunit works only with the unitd version it was built from. Keep
+  `"spare": 0`: with a process started in advance, a unitd of another version
+  refuses the whole stored configuration at its start.
+
 ### Give agents access through MCP
 `unitctl mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
 server on stdin and stdout. An MCP client, such as an AI coding agent, starts
