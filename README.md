@@ -74,6 +74,7 @@ Commands:
   apps       List all configured Unit applications
   web        Serve a page that draws the status of unitd
   mcp        Serve the Model Context Protocol on stdio, for agents
+  acme       Get a certificate from Let's Encrypt and keep it in unitd
   export     Export the current configuration of Unit
   help       Print this message or the help of the given subcommand(s)
 
@@ -272,6 +273,84 @@ It is part of the unitctl binary: no Docker, no Node, no files to install.
 - It listens on `127.0.0.1:7080` (`-l` to change it) and answers only to an IP
   address, `localhost` and the names given with `--allow-host`, so a web page
   of another site cannot reach it by DNS rebinding.
+
+### Get a certificate from Let's Encrypt
+`unitctl acme` gets a TLS certificate over ACME, uploads it to unitd and renews
+it. It needs no lego and no certbot. It is new and has been tried against
+test authorities only (Pebble, and the staging environment of Let's Encrypt):
+begin with `--staging`.
+
+The authority checks each domain over HTTP on port 80, in one of two ways, or
+over DNS (see below):
+
+- `--webroot DIRECTORY`: unitd listens on port 80 and serves the answer. Give
+  it this route, before any broader one, and a directory that the user of the
+  router process can read:
+
+  ```json
+  {
+    "match": { "uri": "/.well-known/acme-challenge/*" },
+    "action": { "share": "/var/lib/unit-acme$uri" }
+  }
+  ```
+
+- `--standalone`: nothing listens on port 80, and unitctl does so for the
+  length of the check.
+
+```
+# unitctl acme --agree-tos --staging -d example.org -d www.example.org \
+      --webroot /var/lib/unit-acme --listener '*:443'
+Created an account at https://acme-staging-v02.api.letsencrypt.org/directory
+Getting a certificate for example.org, www.example.org
+Uploaded "example.org" to unitd at unix:/var/run/control.freeunit.sock, it expires in 89 days
+The listener "*:443" serves TLS now
+```
+
+- `--listener` turns TLS on for a listener that exists and has no certificate
+  yet. A listener with another certificate is left alone, with an error.
+- To renew, run the same command again, from a timer once a day, or keep it
+  running with `--watch`. It asks for a new certificate only when the authority
+  says it is time (RFC 9773), or with a third of the lifetime left.
+- Every run uploads the stored certificate, so a unitd that was down during a
+  renewal gets it on the next run. unitd skips one it has already. This needs
+  FreeUnit 1.37.0 or later, which replaces a certificate in place.
+- The account key and the certificates with their keys are in
+  `/var/lib/unitctl/acme` (`--state-dir`), readable by their owner only.
+- `--directory-url` names another authority, `--profile shortlived` another
+  kind of certificate. An IP address works as a domain where the authority
+  issues for one.
+
+A wildcard such as `*.example.org` is checked over DNS only. The authority looks
+for a TXT record at `_acme-challenge.example.org`. It works for other domains
+too, and needs no open port:
+
+- `--dns-manual` prints the records and waits until you have made them and
+  press Enter. After Ctrl-C the same command asks for the same records, so there
+  is time for them to spread. unitctl needs no access to the DNS, but it cannot
+  renew: somebody has to run it again before the certificate expires.
+- `--dns-hook PROGRAM` runs `PROGRAM present NAME VALUE` for each record, and
+  `PROGRAM cleanup NAME VALUE` when the check is over. A script for the `exec`
+  provider of lego works here. It must add the record next to others of the same
+  name, and return only when the name servers of the domain answer with it. This
+  way renews by itself.
+
+```
+# unitctl acme --agree-tos --staging -d '*.example.org' -d example.org \
+      --dns-manual --listener '*:443'
+Getting a certificate for *.example.org, example.org
+
+Add to the DNS, and keep all of them when a name comes twice:
+
+  _acme-challenge.example.org. TXT "GopwP8PM2abvnJxUvJSA5cyOSpCuJEFNmnYXBUMutWA"
+  _acme-challenge.example.org. TXT "RT-XOEi2DZnHsK7Qwyx9cfqULU29vRsAqw5dc3g36vY"
+...
+```
+
+A certificate for `*.example.org` does not cover `example.org` itself, so name
+both. unitd knows this one as `_.example.org`, unless `--name` says otherwise.
+
+It does not do external account binding or HTTP proxies. The musl binaries have no TLS and so no
+`acme` command.
 
 ### Give agents access through MCP
 `unitctl mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)

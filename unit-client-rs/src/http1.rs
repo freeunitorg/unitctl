@@ -107,6 +107,9 @@ enum Framing {
 /// A response whose head has been read.  Its body is read through `body`.
 pub struct Response<R: Read> {
     pub status: u16,
+    /// The header fields in the order they came.  A value that is not UTF-8
+    /// has U+FFFD in place of the bytes that are not.
+    pub headers: Vec<(String, String)>,
     pub body: Body<Chain<Cursor<Vec<u8>>, R>>,
 }
 
@@ -143,7 +146,7 @@ pub fn read_response<R: Read>(mut reader: R, method: &str) -> io::Result<Respons
     let mut interim = 0;
 
     loop {
-        let (status, framing, head_length) = loop {
+        let (status, headers, framing, head_length) = loop {
             if let Some(parsed) = parse_head(&buffer, method)? {
                 break parsed;
             }
@@ -196,6 +199,7 @@ pub fn read_response<R: Read>(mut reader: R, method: &str) -> io::Result<Respons
 
         return Ok(Response {
             status,
+            headers,
             body: Body {
                 source: BufReader::new(Cursor::new(rest).chain(reader)),
                 state,
@@ -204,9 +208,12 @@ pub fn read_response<R: Read>(mut reader: R, method: &str) -> io::Result<Respons
     }
 }
 
-/// Parses a response head.  Returns the status, the framing of the body and
-/// the length of the head, or None if the head is not complete yet.
-fn parse_head(buffer: &[u8], method: &str) -> io::Result<Option<(u16, Framing, usize)>> {
+/// The status, the header fields, the framing of the body and the length of
+/// a response head.
+type Head = (u16, Vec<(String, String)>, Framing, usize);
+
+/// Parses a response head, or returns None if it is not complete yet.
+fn parse_head(buffer: &[u8], method: &str) -> io::Result<Option<Head>> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut response = httparse::Response::new(&mut headers);
 
@@ -269,7 +276,18 @@ fn parse_head(buffer: &[u8], method: &str) -> io::Result<Option<(u16, Framing, u
             Framing::Eof
         };
 
-    Ok(Some((status, framing, head_length)))
+    let headers = response
+        .headers
+        .iter()
+        .map(|header| {
+            (
+                header.name.to_string(),
+                String::from_utf8_lossy(header.value).into_owned(),
+            )
+        })
+        .collect();
+
+    Ok(Some((status, headers, framing, head_length)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,6 +478,18 @@ mod tests {
         let (status, body) = response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello, and more", "GET").unwrap();
         assert_eq!(status, 200);
         assert_eq!(body, b"hello");
+    }
+
+    #[test]
+    fn keeps_the_header_fields() {
+        let head =
+            b"HTTP/1.1 100 Continue\r\nInterim: x\r\n\r\nHTTP/1.1 200 OK\r\nReplay-Nonce: abc\r\nLink: \xff\r\n\r\n";
+        let response = read_response(&head[..], "GET").unwrap();
+        let field = |name: &str, value: &str| (name.to_string(), value.to_string());
+        assert_eq!(
+            response.headers,
+            [field("Replay-Nonce", "abc"), field("Link", "\u{fffd}")]
+        );
     }
 
     #[test]

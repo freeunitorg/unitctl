@@ -77,6 +77,17 @@ read the instances, the status and the configuration; with
 \fB\-\-allow\-changes\fR they can also set or delete a part of the
 configuration and restart an application.
 .TP
+.BR acme " \fB\-\-agree\-tos\fR \fB\-d\fR \fIDOMAIN\fR... \fB\-\-webroot\fR \fIDIRECTORY\fR | \fB\-\-standalone\fR[=\fIADDRESS\fR:\fIPORT\fR] | \fB\-\-dns\-hook\fR \fIPROGRAM\fR | \fB\-\-dns\-manual\fR [\fB\-\-listener\fR \fILISTENER\fR] [\fB\-\-staging\fR] [\fB\-\-watch\fR]"
+Get a certificate from Let's Encrypt, or from the ACME authority at
+\fB\-\-directory\-url\fR, and upload it to unitd.  Run it again to renew: it
+asks for a new certificate only when the stored one is due, and uploads the
+stored one every time.  \fB\-\-watch\fR stays in the foreground and does so
+several times a day.  The keys are kept in \fI/var/lib/unitctl/acme\fR.
+A wildcard domain needs one of the last two ways, which answer over DNS:
+\fB\-\-dns\-hook\fR runs \fIPROGRAM\fR \fBpresent\fR|\fBcleanup\fR \fINAME VALUE\fR
+for each TXT record, and \fB\-\-dns\-manual\fR prints the records, waits for
+Enter and cannot renew by itself.
+.TP
 .BR execute " \fB\-m\fR \fIMETHOD\fR \fB\-p\fR \fIPATH\fR [\fB\-f\fR \fIFILE\fR]"
 Send any request to the control API.
 .SH ENVIRONMENT
