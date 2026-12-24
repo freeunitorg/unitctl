@@ -82,6 +82,12 @@ compatible, except where noted below.
   with `--allow-changes` it also offers `unitd_config_set`,
   `unitd_config_delete` and `unitd_app_restart`. It speaks MCP 2026-07-28 and
   the `initialize`-based revisions up to 2025-11-25. See docs/mcp.md.
+- `unitctl acme` gets a certificate from Let's Encrypt or another ACME
+  authority (HTTP-01, through a directory unitd serves or a listener of its
+  own), uploads it to unitd, can turn on TLS on a listener, and renews it: run
+  it again, or with `--watch`. Every run uploads the stored certificate, so
+  one renewed while unitd was down is not lost. Cargo feature `acme`, on by
+  default; the musl binaries do not have it.
 
 ### Removed
 - From the unit-client-rs API, as nothing used them: the `UnitStatus*`

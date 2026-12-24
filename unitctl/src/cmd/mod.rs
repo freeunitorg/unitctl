@@ -1,3 +1,5 @@
+#[cfg(feature = "acme")]
+pub(crate) mod acme;
 pub(crate) mod applications;
 pub(crate) mod edit;
 pub(crate) mod execute;

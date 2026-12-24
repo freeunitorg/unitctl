@@ -45,6 +45,7 @@ custom_error! {pub UnitctlError
         names: String } = "The configuration at {path} holds bytes that are not valid UTF-8: {members}",
     WaitTimeoutError = "Timeout waiting for unit to start has been exceeded",
     ServeError { message: String } = "{message}",
+    AcmeError { message: String } = "{message}",
 }
 
 impl UnitctlError {
