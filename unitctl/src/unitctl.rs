@@ -162,7 +162,9 @@ pub(crate) enum Commands {
             and uploads the stored one every time, so a unitd that was down gets it on the next run. \
             Run it from a timer once a day, or with --watch.\n\n\
             The authority checks each domain over HTTP on port 80. With --webroot, unitd serves the \
-            answer from a directory; with --standalone, unitctl listens on the port itself."
+            answer from a directory; with --standalone, unitctl listens on the port itself.\n\n\
+            A wildcard is checked over DNS instead. With --dns-hook, a program of yours makes the TXT \
+            records; with --dns-manual, you make them by hand, at every renewal."
     )]
     Acme(AcmeArgs),
     #[command(about = "Export the current configuration of Unit")]
@@ -247,7 +249,7 @@ pub struct McpArgs {
 
 #[cfg(feature = "acme")]
 #[derive(Debug, Args)]
-#[command(group = clap::ArgGroup::new("challenge").required(true).args(["webroot", "standalone"]))]
+#[command(group = clap::ArgGroup::new("challenge").required(true).args(["webroot", "standalone", "dns_hook", "dns_manual"]))]
 #[command(group = clap::ArgGroup::new("authority").args(["staging", "directory_url"]))]
 pub struct AcmeArgs {
     #[arg(
@@ -256,7 +258,7 @@ pub struct AcmeArgs {
         value_name = "NAME",
         required = true,
         value_parser = crate::cmd::acme::parse_domain,
-        help = "Domain name or IP address of the certificate. Can be given more than once"
+        help = "Domain name, wildcard such as '*.example.org' or IP address of the certificate. Can be given more than once"
     )]
     pub domains: Vec<String>,
 
@@ -292,10 +294,24 @@ pub struct AcmeArgs {
     pub standalone: Option<std::net::SocketAddr>,
 
     #[arg(
+        long = "dns-hook",
+        value_name = "PROGRAM",
+        help = "Answer over DNS, which a wildcard needs: run PROGRAM present|cleanup NAME VALUE for each TXT record"
+    )]
+    pub dns_hook: Option<PathBuf>,
+
+    #[arg(
+        long = "dns-manual",
+        conflicts_with = "watch",
+        help = "Answer over DNS by hand: print the TXT records and wait for Enter. Cannot renew by itself"
+    )]
+    pub dns_manual: bool,
+
+    #[arg(
         long = "name",
         value_name = "NAME",
         value_parser = crate::cmd::acme::parse_certificate_name,
-        help = "Name of the certificate in unitd [default: the first domain]"
+        help = "Name of the certificate in unitd [default: the first domain, with _ for the * of a wildcard]"
     )]
     pub name: Option<String>,
 

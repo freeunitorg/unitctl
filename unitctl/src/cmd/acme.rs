@@ -28,11 +28,12 @@ use std::collections::HashMap;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::{pin, Pin};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -121,7 +122,9 @@ impl Failure {
 
 /// Renews the stored certificate if it is due and puts it into unitd.
 fn pass(cli: &UnitCtl, args: &AcmeArgs) -> Result<(), Failure> {
-    let name = args.name.as_deref().unwrap_or(&args.domains[0]);
+    let name = certificate_name(args);
+    let name = name.as_str();
+    check_args(args).map_err(Failure::Authority)?;
 
     // unitd first.  A wrong socket or listener must not cost a request to
     // the authority, which counts them.
@@ -156,6 +159,44 @@ fn pass(cli: &UnitCtl, args: &AcmeArgs) -> Result<(), Failure> {
         deploy(client, args.listener.as_deref(), name, &certificate).map_err(Failure::Unitd)?;
     }
     renewal
+}
+
+/// The name in unitd and in the store.  A wildcard gets the one lego gives
+/// it: "*" is no good in a file name, and without it the certificate would
+/// share a name with the one for the domain itself.
+fn certificate_name(args: &AcmeArgs) -> String {
+    match &args.name {
+        Some(name) => name.clone(),
+        None => args.domains[0].replacen('*', "_", 1),
+    }
+}
+
+/// Refuses what cannot work before the authority hears of it: a webroot that
+/// is not there, and a domain that the chosen check is not for.
+fn check_args(args: &AcmeArgs) -> Result<(), UnitctlError> {
+    if let Some(webroot) = &args.webroot {
+        if !webroot.is_dir() {
+            return Err(UnitctlError::NotADirectory {
+                path: webroot.to_string_lossy().into(),
+            });
+        }
+    }
+    let over_dns = args.dns_hook.is_some() || args.dns_manual;
+    for domain in &args.domains {
+        if domain.starts_with("*.") && !over_dns {
+            return Err(acme_error(format!(
+                "{} is a wildcard, which is checked over DNS only: use --dns-hook or --dns-manual",
+                domain
+            )));
+        }
+        if domain.parse::<IpAddr>().is_ok() && over_dns {
+            return Err(acme_error(format!(
+                "{} is an address, which is checked over HTTP only: use --webroot or --standalone",
+                domain
+            )));
+        }
+    }
+    Ok(())
 }
 
 // ---- unitd ----
@@ -328,6 +369,8 @@ impl Certificate {
 struct Store {
     account: PathBuf,
     certificate: PathBuf,
+    /// The order that waits for --dns-manual.
+    order: PathBuf,
     /// Held while the store is in use: two runs at once would both renew.
     _lock: File,
 }
@@ -361,6 +404,7 @@ impl Store {
         Ok(Store {
             account: directory.join("account.json"),
             certificate: certificates.join(format!("{}.pem", name)),
+            order: certificates.join(format!("{}.order", name)),
             _lock: lock,
         })
     }
@@ -471,7 +515,7 @@ fn renew(
     }
 
     println!("Getting a certificate for {}", args.domains.join(", "));
-    let bundle = issue(args, &account, stored)?;
+    let bundle = issue(args, &account, store, stored)?;
     let certificate = Certificate::parse(bundle)
         .map_err(|error| acme_error(format!("the authority sent no usable certificate: {}", error)))?;
     // Stored before anything else is done with it, so it cannot get lost.
@@ -515,7 +559,12 @@ fn open_account(args: &AcmeArgs, directory_url: &str, store: &Store) -> Result<A
 
 /// Orders a certificate, answers the challenges and returns the chain with
 /// the new key after it.
-fn issue(args: &AcmeArgs, account: &Account, replaces: Option<&Certificate>) -> Result<Vec<u8>, UnitctlError> {
+fn issue(
+    args: &AcmeArgs,
+    account: &Account,
+    store: &Store,
+    replaces: Option<&Certificate>,
+) -> Result<Vec<u8>, UnitctlError> {
     let fail = |error: AcmeProtocolError| acme_error(format!("the authority refused the order: {}", error));
     // First, so that a busy port or a missing directory costs no order.
     let mut responder = Responder::new(args)?;
@@ -539,12 +588,28 @@ fn issue(args: &AcmeArgs, account: &Account, replaces: Option<&Certificate>) -> 
     // depend on it: an authority without RFC 9773 does not take it, and one
     // refuses it for a certificate that was replaced already.
     let replaced = replaces.and_then(|stored| CertificateIdentifier::try_from(&stored.leaf).ok());
-    let mut order = match replaced.map(|id| block_on(account.new_order(&new_order().replaces(id)))) {
-        Some(Ok(order)) => order,
-        Some(Err(_)) | None => block_on(account.new_order(&new_order())).map_err(fail)?,
+    let new = || match replaced.map(|id| block_on(account.new_order(&new_order().replaces(id)))) {
+        Some(Ok(order)) => Ok(order),
+        Some(Err(_)) | None => block_on(account.new_order(&new_order())).map_err(fail),
+    };
+    let mut order = if args.dns_manual {
+        // Kept, so that a run that was interrupted while the records spread
+        // is taken up with the same records.
+        match load_order(args, account, store) {
+            Some(order) => order,
+            None => {
+                let order = new()?;
+                store.save(&store.order, describe_order(args, order.url()).to_string().as_bytes())?;
+                order
+            }
+        }
+    } else {
+        new()?
     };
 
     answer_challenges(&mut order, &mut responder)?;
+    // Past this point the order is used up, whatever comes of it.
+    let _ = fs::remove_file(&store.order);
     let checked = wait_for(&mut order, |status| {
         !matches!(status, OrderStatus::Pending | OrderStatus::Processing)
     });
@@ -561,10 +626,34 @@ fn issue(args: &AcmeArgs, account: &Account, replaces: Option<&Certificate>) -> 
     Ok(format!("{}\n{}", chain.trim_end(), key).into_bytes())
 }
 
-/// Publishes the answer to the HTTP-01 challenge of each domain and tells
-/// the authority to look.
+/// What a stored order has to match to be taken up again.
+fn describe_order(args: &AcmeArgs, url: &str) -> serde_json::Value {
+    serde_json::json!({ "url": url, "domains": args.domains, "profile": args.profile })
+}
+
+/// The order of an interrupted run, if it is for the same certificate and
+/// still open.
+fn load_order(args: &AcmeArgs, account: &Account, store: &Store) -> Option<Order> {
+    let stored: serde_json::Value = serde_json::from_slice(&fs::read(&store.order).ok()?).ok()?;
+    let url = stored.get("url")?.as_str()?;
+    if stored != describe_order(args, url) {
+        return None;
+    }
+    let mut order = block_on(account.order(url.to_string())).ok()?;
+    matches!(order.state().status, OrderStatus::Pending | OrderStatus::Ready).then_some(order)
+}
+
+/// Publishes the answers to the challenges of all domains, then tells the
+/// authority to look.  All come first: a domain and its wildcard have two
+/// answers under one DNS name, and --dns-manual asks for them in one go.
 fn answer_challenges(order: &mut Order, responder: &mut Responder) -> Result<(), UnitctlError> {
     let fail = |error: AcmeProtocolError| acme_error(format!("cannot answer the authority: {}", error));
+    let (kind, medium) = match responder.is_dns() {
+        true => (ChallengeType::Dns01, "DNS"),
+        false => (ChallengeType::Http01, "HTTP"),
+    };
+
+    let mut published = false;
     let mut authorizations = order.authorizations();
     while let Some(authorization) = block_on(authorizations.next()) {
         let mut authorization = authorization.map_err(fail)?;
@@ -572,15 +661,38 @@ fn answer_challenges(order: &mut Order, responder: &mut Responder) -> Result<(),
         if authorization.status == AuthorizationStatus::Valid {
             continue;
         }
-        let domain = authorization.identifier().to_string();
-        let Some(mut challenge) = authorization.challenge(ChallengeType::Http01) else {
+        let domain = authorization.identifier().identifier.authorized(false).to_string();
+        let Some(challenge) = authorization.challenge(kind.clone()) else {
             return Err(acme_error(format!(
-                "the authority offers no check over HTTP for {}",
-                domain
+                "the authority offers no check over {} for {}",
+                medium, domain
             )));
         };
-        responder.publish(&challenge.token, challenge.key_authorization().as_str())?;
-        block_on(challenge.set_ready()).map_err(fail)?;
+        let answer = challenge.key_authorization();
+        if responder.is_dns() {
+            // It goes to a program and to the terminal.
+            let domain = parse_domain(&domain)
+                .map_err(|_| acme_error("the authority asks for a domain with an invalid name"))?;
+            responder.publish(&format!("_acme-challenge.{}.", domain), &answer.dns_value())?;
+        } else {
+            responder.publish(&challenge.token, answer.as_str())?;
+        }
+        published = true;
+    }
+    if !published {
+        return Ok(());
+    }
+    responder.wait_until_visible()?;
+
+    let mut authorizations = order.authorizations();
+    while let Some(authorization) = block_on(authorizations.next()) {
+        let mut authorization = authorization.map_err(fail)?;
+        if authorization.status == AuthorizationStatus::Valid {
+            continue;
+        }
+        if let Some(mut challenge) = authorization.challenge(kind.clone()) {
+            block_on(challenge.set_ready()).map_err(fail)?;
+        }
     }
     Ok(())
 }
@@ -623,6 +735,12 @@ fn explain_failure(order: &mut Order, args: &AcmeArgs) -> String {
         }
     }
     message.push_str(&match &args.webroot {
+        _ if args.dns_manual => "\nThe name servers of the domain must answer with the TXT records before you \
+                                 press Enter. The next run asks for new ones"
+            .to_string(),
+        _ if args.dns_hook.is_some() => "\nThe program of --dns-hook must return only when the name servers of \
+                                         the domain answer with the TXT record"
+            .to_string(),
         Some(webroot) => format!(
             "\nunitd must serve this directory on port 80, for example with the first route:\n  \
              {{\"match\": {{\"uri\": \"{}*\"}}, \"action\": {{\"share\": \"{}$uri\"}}}}\n\
@@ -721,21 +839,43 @@ fn send(request: &http::request::Parts, body: &[u8]) -> io::Result<BytesResponse
 
 /// Publishes the answers, and takes them back when dropped.
 enum Responder {
-    Webroot { directory: PathBuf, files: Vec<PathBuf> },
+    Webroot {
+        directory: PathBuf,
+        files: Vec<PathBuf>,
+    },
     Standalone(Standalone),
+    /// Runs a program for each TXT record, a name and a value.
+    DnsHook {
+        program: PathBuf,
+        records: Vec<(String, String)>,
+    },
+    /// Has the person at the terminal make the TXT records.
+    DnsManual {
+        records: Vec<(String, String)>,
+    },
 }
 
 impl Responder {
     fn new(args: &AcmeArgs) -> Result<Self, UnitctlError> {
+        if let Some(program) = &args.dns_hook {
+            return Ok(Responder::DnsHook {
+                program: program.clone(),
+                records: vec![],
+            });
+        }
+        if args.dns_manual {
+            if !io::stdin().is_terminal() {
+                return Err(acme_error(
+                    "--dns-manual needs a terminal: a person has to make the DNS records. \
+                     Use --dns-hook to renew without one",
+                ));
+            }
+            return Ok(Responder::DnsManual { records: vec![] });
+        }
         if let Some(address) = args.standalone {
             return Standalone::start(address).map(Responder::Standalone);
         }
         let webroot = args.webroot.as_deref().unwrap_or(Path::new("."));
-        if !webroot.is_dir() {
-            return Err(UnitctlError::NotADirectory {
-                path: webroot.to_string_lossy().into(),
-            });
-        }
 
         // The router reads the files as another user, whatever the umask of
         // this one.  Only directories made here get their mode set.
@@ -755,33 +895,105 @@ impl Responder {
         })
     }
 
-    fn publish(&mut self, token: &str, answer: &str) -> Result<(), UnitctlError> {
+    fn is_dns(&self) -> bool {
+        matches!(self, Responder::DnsHook { .. } | Responder::DnsManual { .. })
+    }
+
+    /// `name` is the token of an HTTP challenge, or the DNS name of a TXT
+    /// record.
+    fn publish(&mut self, name: &str, answer: &str) -> Result<(), UnitctlError> {
         // The token names a file, and it comes from the other side.
-        if !is_token(token) {
+        if !self.is_dns() && !is_token(name) {
             return Err(acme_error("the authority sent an invalid token"));
         }
         match self {
             Responder::Webroot { directory, files } => {
-                let path = directory.join(token);
+                let path = directory.join(name);
                 fs::write(&path, answer)
                     .and_then(|()| fs::set_permissions(&path, Permissions::from_mode(0o644)))
                     .map_err(|error| io_error("write", &path, error))?;
                 files.push(path);
             }
             Responder::Standalone(server) => {
-                lock(&server.shared.answers).insert(token.to_string(), answer.to_string());
+                lock(&server.shared.answers).insert(name.to_string(), answer.to_string());
             }
+            Responder::DnsHook { program, records } => {
+                // Noted first: a program that fails half way is asked to
+                // clean up as well.
+                records.push((name.to_string(), answer.to_string()));
+                run_dns_hook(program, "present", name, answer)?;
+            }
+            Responder::DnsManual { records } => records.push((name.to_string(), answer.to_string())),
         }
         Ok(())
     }
+
+    /// Returns when the authority can look.  Only a person takes time here:
+    /// the other ways are done when publish() returns.
+    fn wait_until_visible(&self) -> Result<(), UnitctlError> {
+        let Responder::DnsManual { records } = self else {
+            return Ok(());
+        };
+        println!("\nAdd to the DNS, and keep all of them when a name comes twice:\n");
+        for (name, value) in records {
+            println!("  {} TXT \"{}\"", name, value);
+        }
+        println!("\nTo see whether they are there:\n");
+        let mut names: Vec<&str> = records.iter().map(|(name, _)| name.as_str()).collect();
+        names.dedup();
+        for name in names {
+            println!("  dig +short TXT {}", name);
+        }
+        print!(
+            "\nPress Enter when they are, or Ctrl-C to go on later: the same command then \
+             asks for the same records. "
+        );
+        let _ = io::stdout().flush();
+        match io::stdin().lock().read_line(&mut String::new()) {
+            Ok(0) => Err(acme_error("the input ended before Enter")),
+            Ok(_) => Ok(()),
+            Err(error) => Err(acme_error(format!("cannot read the terminal: {}", error))),
+        }
+    }
+}
+
+/// Runs PROGRAM present|cleanup NAME VALUE, the way the "exec" provider of
+/// lego does, so that a script for it works here.
+fn run_dns_hook(program: &Path, action: &str, name: &str, value: &str) -> Result<(), UnitctlError> {
+    let status = Command::new(program)
+        .args([action, name, value])
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|error| io_error("run", program, error))?;
+    if !status.success() {
+        return Err(acme_error(format!(
+            "{} {} {} failed: {}",
+            program.display(),
+            action,
+            name,
+            status
+        )));
+    }
+    Ok(())
 }
 
 impl Drop for Responder {
     fn drop(&mut self) {
-        if let Responder::Webroot { files, .. } = self {
-            for file in files {
-                let _ = fs::remove_file(file);
+        match self {
+            Responder::Webroot { files, .. } => {
+                for file in files {
+                    let _ = fs::remove_file(file);
+                }
             }
+            Responder::DnsHook { program, records } => {
+                for (name, value) in records {
+                    if let Err(error) = run_dns_hook(program, "cleanup", name, value) {
+                        eprintln!("{}", error);
+                    }
+                }
+            }
+            // The server stops by itself, and a person removes the records.
+            Responder::Standalone(_) | Responder::DnsManual { .. } => {}
         }
     }
 }
@@ -914,14 +1126,12 @@ impl Drop for Standalone {
 
 // ---- Arguments ----
 
-/// A domain name in lower case, or an IP address in its usual form.
+/// A domain name in lower case, with "*." in front for a wildcard, or an IP address in its usual form.
 pub(crate) fn parse_domain(value: &str) -> Result<String, String> {
     if let Ok(address) = value.parse::<IpAddr>() {
         return Ok(address.to_string());
     }
-    if value.starts_with("*.") {
-        return Err("a wildcard needs a check over DNS, which unitctl does not do".to_string());
-    }
+    let base = value.strip_prefix("*.").unwrap_or(value);
     let is_label = |label: &str| {
         !label.is_empty()
             && label.len() <= 63
@@ -931,7 +1141,7 @@ pub(crate) fn parse_domain(value: &str) -> Result<String, String> {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     };
-    if value.len() > 253 || !value.split('.').all(is_label) {
+    if value.len() > 253 || !base.split('.').all(is_label) {
         return Err("not a domain name; write an international one in its xn-- form".to_string());
     }
     Ok(value.to_ascii_lowercase())
@@ -1006,7 +1216,11 @@ mod tests {
         assert_eq!(parse_domain("2001:DB8:0:0::1").unwrap(), "2001:db8::1");
         for bad in [
             "",
-            "*.example.org",
+            "*",
+            "*.",
+            "*.*.org",
+            "a.*.org",
+            "*.192.0.2.1/",
             "../etc",
             "a..b",
             "-a.org",
@@ -1021,6 +1235,50 @@ mod tests {
         }
         assert!(parse_directory_url("http://example.org/dir").is_err());
         assert!(parse_directory_url("https://example.org/dir").is_ok());
+    }
+
+    #[test]
+    fn a_wildcard_needs_dns_and_an_address_needs_http() {
+        let parse = |domain: &str, way: &str| args(&["-d", domain, "--agree-tos", way]).unwrap();
+        assert!(check_args(&parse("*.example.org", "--standalone")).is_err());
+        assert!(check_args(&parse("*.example.org", "--dns-manual")).is_ok());
+        assert!(check_args(&parse("*.example.org", "--dns-hook=/bin/true")).is_ok());
+        assert!(check_args(&parse("192.0.2.1", "--dns-manual")).is_err());
+        assert!(check_args(&parse("192.0.2.1", "--standalone")).is_ok());
+
+        assert!(check_args(&parse("a.org", "--webroot=/no/such/directory")).is_err());
+
+        // Not the name of the certificate for example.org itself.
+        let name = certificate_name(&parse("*.Example.org", "--dns-manual"));
+        assert_eq!(name, "_.example.org");
+        assert!(parse_certificate_name(&name).is_ok());
+
+        // Nobody is there to make the records.
+        assert!(args(&["-d", "a.org", "--agree-tos", "--dns-manual", "--watch"]).is_err());
+        assert!(args(&["-d", "a.org", "--agree-tos", "--dns-manual", "--standalone"]).is_err());
+    }
+
+    #[test]
+    fn the_dns_hook_gets_the_arguments_of_lego_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let hook = dir.path().join("hook");
+        // Fails on the second record.
+        let script = "#!/bin/sh\necho \"$@\" >> \"$0.log\"\n[ \"$1 $3\" != \"present two\" ]\n";
+        fs::write(&hook, script).unwrap();
+        fs::set_permissions(&hook, Permissions::from_mode(0o755)).unwrap();
+        let flag = format!("--dns-hook={}", hook.display());
+        let args = args(&["-d", "a.org", "--agree-tos", &flag]).unwrap();
+
+        let mut responder = Responder::new(&args).unwrap();
+        responder.publish("_acme-challenge.a.org.", "one").unwrap();
+        let error = responder.publish("_acme-challenge.a.org.", "two").unwrap_err();
+        assert!(error.to_string().contains("exit status: 1"), "{}", error);
+        drop(responder);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("hook.log")).unwrap(),
+            "present _acme-challenge.a.org. one\npresent _acme-challenge.a.org. two\n\
+             cleanup _acme-challenge.a.org. one\ncleanup _acme-challenge.a.org. two\n"
+        );
     }
 
     #[test]

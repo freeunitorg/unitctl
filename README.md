@@ -276,10 +276,12 @@ It is part of the unitctl binary: no Docker, no Node, no files to install.
 
 ### Get a certificate from Let's Encrypt
 `unitctl acme` gets a TLS certificate over ACME, uploads it to unitd and renews
-it. It needs no lego and no certbot. It is new and has been tried against a
-test authority (Pebble) only: begin with `--staging`.
+it. It needs no lego and no certbot. It is new and has been tried against
+test authorities only (Pebble, and the staging environment of Let's Encrypt):
+begin with `--staging`.
 
-The authority checks each domain over HTTP on port 80, in one of two ways:
+The authority checks each domain over HTTP on port 80, in one of two ways, or
+over DNS (see below):
 
 - `--webroot DIRECTORY`: unitd listens on port 80 and serves the answer. Give
   it this route, before any broader one, and a directory that the user of the
@@ -318,8 +320,36 @@ The listener "*:443" serves TLS now
   kind of certificate. An IP address works as a domain where the authority
   issues for one.
 
-It does not do wildcard certificates, which need a check over DNS, external
-account binding, or HTTP proxies. The musl binaries have no TLS and so no
+A wildcard such as `*.example.org` is checked over DNS only. The authority looks
+for a TXT record at `_acme-challenge.example.org`. It works for other domains
+too, and needs no open port:
+
+- `--dns-manual` prints the records and waits until you have made them and
+  press Enter. After Ctrl-C the same command asks for the same records, so there
+  is time for them to spread. unitctl needs no access to the DNS, but it cannot
+  renew: somebody has to run it again before the certificate expires.
+- `--dns-hook PROGRAM` runs `PROGRAM present NAME VALUE` for each record, and
+  `PROGRAM cleanup NAME VALUE` when the check is over. A script for the `exec`
+  provider of lego works here. It must add the record next to others of the same
+  name, and return only when the name servers of the domain answer with it. This
+  way renews by itself.
+
+```
+# unitctl acme --agree-tos --staging -d '*.example.org' -d example.org \
+      --dns-manual --listener '*:443'
+Getting a certificate for *.example.org, example.org
+
+Add to the DNS, and keep all of them when a name comes twice:
+
+  _acme-challenge.example.org. TXT "GopwP8PM2abvnJxUvJSA5cyOSpCuJEFNmnYXBUMutWA"
+  _acme-challenge.example.org. TXT "RT-XOEi2DZnHsK7Qwyx9cfqULU29vRsAqw5dc3g36vY"
+...
+```
+
+A certificate for `*.example.org` does not cover `example.org` itself, so name
+both. unitd knows this one as `_.example.org`, unless `--name` says otherwise.
+
+It does not do external account binding or HTTP proxies. The musl binaries have no TLS and so no
 `acme` command.
 
 ### Give agents access through MCP
