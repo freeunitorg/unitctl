@@ -146,6 +146,14 @@ pub(crate) enum Commands {
     )]
     Web(WebArgs),
     #[command(
+        about = "Serve a page for the owner of the server: state, configuration, log",
+        long_about = "Serve a page for the owner of the server: the state of unitd, its applications, \
+            configuration and log. The address printed at the start holds an access key.\n\n\
+            The page only reads, unless --allow names a change. It is served on this machine only; \
+            from another one use an ssh tunnel."
+    )]
+    Panel(PanelArgs),
+    #[command(
         about = "Serve the Model Context Protocol on stdio, for agents",
         long_about = "Serve the Model Context Protocol on stdin and stdout, so that an agent can read \
             the state of unitd: the running instances, their status and their configuration.\n\n\
@@ -307,6 +315,49 @@ mod tests {
                 ..
             }) => assert_eq!(image, "my/unit:wasm"),
             other => panic!("parsed as {:?}", other),
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct PanelArgs {
+    #[command(flatten)]
+    pub web: WebArgs,
+    #[arg(
+        long = "log",
+        value_name = "FILE",
+        help = "The log file of unitd, when unitctl cannot find it"
+    )]
+    pub log: Option<PathBuf>,
+    #[arg(
+        long = "allow",
+        value_name = "CHANGE",
+        value_delimiter = ',',
+        help = "A change the page may make. Can be given more than once"
+    )]
+    pub allow: Vec<Change>,
+    #[arg(
+        long = "project",
+        value_name = "FOLDER|URL",
+        help = "The page of the project to link to: a folder, served on the next port, or an https address"
+    )]
+    pub project: Option<String>,
+}
+
+/// What the page of `unitctl panel` can change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Change {
+    /// Restart an application
+    Restart,
+    /// Set the number of processes of an application
+    Processes,
+}
+
+impl Change {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Change::Restart => "restart",
+            Change::Processes => "processes",
         }
     }
 }

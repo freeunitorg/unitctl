@@ -19,7 +19,11 @@
 //! 403.  An IP literal, "localhost" and the names given with --allow-host
 //! pass.  A request another site's page makes (Sec-Fetch-Site: cross-site)
 //! gets only the page itself, never the data.
+//!
+//! `unitctl panel` (panel.rs) uses this server too and adds the paths under
+//! /api/.  Without a panel there are none.
 
+use crate::cmd::panel::{self, Panel, Site};
 use crate::unitctl::{UnitCtl, WebArgs};
 use crate::unitctl_error::UnitctlError;
 use crate::wait;
@@ -43,6 +47,8 @@ const MAX_CONNECTIONS: usize = 32;
 const MAX_LISTENERS: usize = 24;
 /// The longest request head taken: request line and headers.
 const MAX_HEAD: usize = 8 * 1024;
+/// The longest request body taken; only a panel takes one.
+const MAX_BODY: usize = 4 * 1024;
 /// How long a client has to send its whole request head.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long one write to a client may block.
@@ -61,8 +67,14 @@ const COMMON_HEADERS: &str = "Connection: close\r\n\
     Referrer-Policy: no-referrer\r\n\
     X-Frame-Options: DENY\r\n\
     Cross-Origin-Resource-Policy: same-origin\r\n\
-    Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; \
+    Cross-Origin-Opener-Policy: same-origin\r\n";
+/// The pages of unitctl load only their own files.
+const OWN_POLICY: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; \
     connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n";
+/// The project page also reads the public state file of the project.
+const SITE_POLICY: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; \
+    connect-src 'self' https://raw.githubusercontent.com; img-src 'self'; base-uri 'none'; form-action 'none'; \
+    frame-ancestors 'none'\r\n";
 
 pub fn cmd(cli: &UnitCtl, args: &WebArgs) -> Result<(), UnitctlError> {
     let mut sockets = wait::wait_for_status_sockets(cli)?;
@@ -73,12 +85,7 @@ pub fn cmd(cli: &UnitCtl, args: &WebArgs) -> Result<(), UnitctlError> {
     }
     let socket = sockets.remove(0);
 
-    let listener = TcpListener::bind(args.listen).map_err(|error| UnitctlError::ServeError {
-        message: format!("cannot listen on {}: {}", args.listen, error),
-    })?;
-    let address = listener
-        .local_addr()
-        .map_err(|source| UnitctlError::IoError { source })?;
+    let (listener, address) = bind(args.listen)?;
     if !address.ip().is_loopback() {
         eprintln!(
             "Warning: {} is reachable from other machines, and whoever reaches it sees the status of unitd",
@@ -86,18 +93,29 @@ pub fn cmd(cli: &UnitCtl, args: &WebArgs) -> Result<(), UnitctlError> {
         );
     }
 
-    let web = Arc::new(Web::new(
-        socket,
-        Duration::from_secs(args.interval_seconds.into()),
-        &args.allow_hosts,
-    ));
-    println!("Serving http://{}/ for unitd at {}", address, web.socket);
-    serve(listener, web);
+    println!("Serving http://{}/ for unitd at {}", address, socket);
+    run(listener, socket, args, None);
     Ok(())
 }
 
-struct Web {
-    socket: ControlSocket,
+pub(crate) fn bind(address: SocketAddr) -> Result<(TcpListener, SocketAddr), UnitctlError> {
+    let listener = TcpListener::bind(address).map_err(|error| UnitctlError::ServeError {
+        message: format!("cannot listen on {}: {}", address, error),
+    })?;
+    let address = listener
+        .local_addr()
+        .map_err(|source| UnitctlError::IoError { source })?;
+    Ok((listener, address))
+}
+
+/// Serves until the process ends.
+pub(crate) fn run(listener: TcpListener, socket: ControlSocket, args: &WebArgs, panel: Option<Panel>) {
+    let interval = Duration::from_secs(args.interval_seconds.into());
+    serve(listener, Arc::new(Web::new(socket, interval, &args.allow_hosts, panel)));
+}
+
+pub(crate) struct Web {
+    pub(crate) socket: ControlSocket,
     interval: Duration,
     /// Lower case, without a trailing dot.
     allowed_hosts: Vec<String>,
@@ -105,14 +123,16 @@ struct Web {
     about: String,
     feed: Feed,
     connections: AtomicUsize,
+    panel: Option<Panel>,
 }
 
 impl Web {
-    fn new(socket: ControlSocket, interval: Duration, allow_hosts: &[String]) -> Self {
+    fn new(socket: ControlSocket, interval: Duration, allow_hosts: &[String], panel: Option<Panel>) -> Self {
         let about = serde_json::json!({
             "unitctl": env!("CARGO_PKG_VERSION"),
             "socket": socket.to_string(),
             "interval": interval.as_secs(),
+            "panel": panel.as_ref().map(Panel::about),
         })
         .to_string();
 
@@ -123,6 +143,7 @@ impl Web {
             about,
             feed: Feed::default(),
             connections: AtomicUsize::new(0),
+            panel,
         }
     }
 }
@@ -275,10 +296,18 @@ fn poll(web: &Web) {
 }
 
 /// One GET to unitd, with a bound on how long it may take.
-fn get(socket: &ControlSocket, path: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn get(socket: &ControlSocket, path: &str) -> Result<Vec<u8>, String> {
     UnitClient::new(socket.clone())
         .with_timeout(UNITD_TIMEOUT)
         .send_request_and_collect_body("GET", path, None, b"")
+        .map_err(|error| error.to_string())
+}
+
+/// One change of the configuration.
+pub(crate) fn send(socket: &ControlSocket, method: &str, path: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    UnitClient::new(socket.clone())
+        .with_timeout(panel::CHANGE_TIMEOUT)
+        .send_request_and_collect_body(method, path, Some("application/json"), body)
         .map_err(|error| error.to_string())
 }
 
@@ -297,16 +326,42 @@ fn status_event(socket: &ControlSocket) -> String {
     }
 }
 
-struct Request {
-    method: String,
-    path: String,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    /// The path and the query.
+    target: String,
     host: Option<String>,
     cross_site: bool,
+    /// The access key of a panel.
+    pub(crate) key: Option<String>,
+    pub(crate) body: Vec<u8>,
 }
 
-/// Reads the request head within HEAD_TIMEOUT.  None when it is cut short,
-/// too long or not HTTP.
-fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
+impl Request {
+    pub(crate) fn path(&self) -> &str {
+        self.target.split('?').next().unwrap_or_default()
+    }
+
+    /// A value of the query as it was sent; the panel needs no escapes.
+    pub(crate) fn query(&self, name: &str) -> Option<&str> {
+        let (_, query) = self.target.split_once('?')?;
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find_map(|(key, value)| (key == name).then_some(value))
+    }
+}
+
+/// A status, a content type and a body.
+pub(crate) type Answer = (u16, &'static str, Vec<u8>);
+
+pub(crate) fn json_answer(status: u16, value: serde_json::Value) -> Answer {
+    (status, "application/json", value.to_string().into_bytes())
+}
+
+/// Reads the request head, and the body of a POST if `with_body`, within
+/// HEAD_TIMEOUT.  None when it is cut short, too long or not HTTP.
+fn read_request(stream: &mut TcpStream, with_body: bool) -> io::Result<Option<Request>> {
     let deadline = Instant::now() + HEAD_TIMEOUT;
     let mut head = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
@@ -354,10 +409,39 @@ fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
             .map(|value| value.trim().to_string())
     };
 
+    let method = request.method.unwrap_or_default().to_string();
+    let mut body = Vec::new();
+    if with_body && method == "POST" {
+        let length_of_body = match header("content-length").map(|value| value.parse::<usize>()) {
+            Some(Ok(bytes)) if bytes <= MAX_BODY => bytes,
+            _ => return Ok(None),
+        };
+        body.extend_from_slice(&head[length..]);
+        while body.len() < length_of_body {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            stream.set_read_timeout(Some(left))?;
+            match stream.read(&mut chunk) {
+                Ok(0) => return Ok(None),
+                Ok(read) => body.extend_from_slice(&chunk[..read]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    return Ok(None)
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        body.truncate(length_of_body);
+    }
+
     Ok(Some(Request {
-        method: request.method.unwrap_or_default().to_string(),
-        path: request.path.unwrap_or_default().to_string(),
+        method,
+        target: request.path.unwrap_or_default().to_string(),
         host: header("host"),
+        key: header("x-panel-key"),
+        body,
         cross_site: header("sec-fetch-site").is_some_and(|site| site.eq_ignore_ascii_case("cross-site")),
     }))
 }
@@ -388,7 +472,7 @@ fn answer(stream: &mut TcpStream, web: &Web) -> io::Result<()> {
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let text = "text/plain; charset=utf-8";
 
-    let Some(request) = read_request(stream)? else {
+    let Some(request) = read_request(stream, web.panel.is_some())? else {
         return respond(stream, 400, text, b"Bad request\n", false);
     };
     if !host_allowed(request.host.as_deref(), &web.allowed_hosts) {
@@ -399,6 +483,14 @@ fn answer(stream: &mut TcpStream, web: &Web) -> io::Result<()> {
             b"unitctl web does not answer to this host name. Start it with --allow-host NAME to allow one.\n",
             false,
         );
+    }
+    let path = request.path();
+    if let Some(panel) = web.panel.as_ref().filter(|_| path.starts_with("/api/")) {
+        if request.cross_site {
+            return respond(stream, 403, text, b"Not for other sites\n", false);
+        }
+        let (status, content_type, body) = panel.answer(web, &request);
+        return respond(stream, status, content_type, &body, false);
     }
     let head_only = match request.method.as_str() {
         "GET" => false,
@@ -415,14 +507,18 @@ fn answer(stream: &mut TcpStream, web: &Web) -> io::Result<()> {
         }
     };
 
-    let path = request.path.split('?').next().unwrap_or_default();
     if request.cross_site && !matches!(path, "/" | "/index.html") {
         return respond(stream, 403, text, b"Not for other sites\n", head_only);
     }
 
     let json = "application/json";
+    if web.panel.is_some() {
+        if let Some((content_type, body)) = Panel::file(path) {
+            return respond(stream, 200, content_type, body.as_bytes(), head_only);
+        }
+    }
     match path {
-        "/" | "/index.html" => respond(
+        "/" | "/index.html" | "/windows" => respond(
             stream,
             200,
             "text/html; charset=utf-8",
@@ -461,9 +557,12 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
+        422 => "Unprocessable Content",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "",
@@ -483,12 +582,13 @@ fn respond_with(
     extra_headers: &str,
 ) -> io::Result<()> {
     let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}{}\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}{}{}\r\n",
         status,
         reason(status),
         content_type,
         body.len(),
         COMMON_HEADERS,
+        OWN_POLICY,
         extra_headers
     );
     stream.write_all(head.as_bytes())?;
@@ -498,6 +598,58 @@ fn respond_with(
     Ok(())
 }
 
+/// Serves the files of the project page, and nothing of unitd.
+pub(crate) fn serve_site(listener: TcpListener, site: Site, allow_hosts: &[String]) {
+    let allowed: Vec<String> = allow_hosts.iter().map(|name| normalize_host_name(name)).collect();
+    let site = Arc::new((site, allowed));
+    let connections = Arc::new(AtomicUsize::new(0));
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else {
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        if connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            connections.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        let (site, connections) = (Arc::clone(&site), Arc::clone(&connections));
+        // A spawn that fails drops the closure; the place is then lost, which
+        // only lowers the limit by one.
+        let _ = thread::Builder::new().spawn(move || {
+            let _place = Place(&connections);
+            let _ = answer_site(&mut stream, &site.0, &site.1);
+            close(stream);
+        });
+    }
+}
+
+fn answer_site(stream: &mut TcpStream, site: &Site, allowed: &[String]) -> io::Result<()> {
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    let request = read_request(stream, false)?;
+    let (status, content_type, body) = match &request {
+        None => (400, "text/plain", b"Bad request\n".to_vec()),
+        Some(request) if !host_allowed(request.host.as_deref(), allowed) => {
+            (403, "text/plain", b"Unknown host name\n".to_vec())
+        }
+        Some(request) if request.method != "GET" => (405, "text/plain", b"Only GET\n".to_vec()),
+        Some(request) => match site.read(request.path()) {
+            Some((content_type, body)) => (200, content_type, body),
+            None => (404, "text/plain", b"Not found\n".to_vec()),
+        },
+    };
+    let head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}{}\r\n",
+        status,
+        reason(status),
+        content_type,
+        body.len(),
+        COMMON_HEADERS,
+        SITE_POLICY
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(&body)
+}
+
 /// Streams /status to one page until it goes away.
 fn events(stream: &mut TcpStream, web: &Web) -> io::Result<()> {
     let Some(_listening) = Listening::start(&web.feed) else {
@@ -505,8 +657,8 @@ fn events(stream: &mut TcpStream, web: &Web) -> io::Result<()> {
         return respond(stream, 503, "text/plain; charset=utf-8", b"Too many pages\n", false);
     };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n{}\r\nretry: 3000\n\n",
-        COMMON_HEADERS
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n{}{}\r\nretry: 3000\n\n",
+        COMMON_HEADERS, OWN_POLICY
     );
     stream.write_all(head.as_bytes())?;
 
@@ -609,7 +761,7 @@ pub(crate) fn parse_listen_address(value: &str) -> Result<SocketAddr, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fake_unitd;
     use std::io::BufRead;
@@ -684,15 +836,15 @@ mod tests {
         assert!(parse_listen_address("7080").is_err());
     }
 
-    fn start_web(socket: ControlSocket) -> SocketAddr {
+    pub(crate) fn start_web(socket: ControlSocket, panel: Option<Panel>) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let web = Arc::new(Web::new(socket, Duration::from_secs(1), &[]));
+        let web = Arc::new(Web::new(socket, Duration::from_secs(1), &[], panel));
         thread::spawn(move || serve(listener, web));
         address
     }
 
-    fn send(address: SocketAddr, request: &str) -> String {
+    pub(crate) fn send(address: SocketAddr, request: &str) -> String {
         let mut stream = TcpStream::connect(address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         stream.write_all(request.as_bytes()).unwrap();
@@ -704,7 +856,7 @@ mod tests {
     #[test]
     fn it_serves_its_page_and_passes_on_status_only() {
         let (socket, seen) = fake_unitd::start();
-        let address = start_web(socket);
+        let address = start_web(socket, None);
         let get = |path: &str, extra: &str| {
             send(
                 address,
@@ -739,7 +891,7 @@ mod tests {
     #[test]
     fn it_refuses_what_it_does_not_serve() {
         let (socket, seen) = fake_unitd::start();
-        let address = start_web(socket);
+        let address = start_web(socket, None);
 
         let put = send(
             address,
@@ -777,7 +929,7 @@ mod tests {
         // A port that was free a moment ago: nothing listens there.
         let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let socket = ControlSocket::try_from(format!("http://{}", free).as_str()).unwrap();
-        let address = start_web(socket);
+        let address = start_web(socket, None);
 
         let status = send(address, "GET /status HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(status.starts_with("HTTP/1.1 502 "), "{}", status);
@@ -804,7 +956,7 @@ mod tests {
     #[test]
     fn pages_share_one_request_per_interval() {
         let (socket, seen) = fake_unitd::start();
-        let address = start_web(socket);
+        let address = start_web(socket, None);
 
         let one = thread::spawn(move || read_events(address, 3));
         let two = thread::spawn(move || read_events(address, 2));
@@ -848,7 +1000,7 @@ mod tests {
     #[test]
     fn idle_pages_leave_room_for_the_page_itself() {
         let (socket, _seen) = fake_unitd::start();
-        let address = start_web(socket);
+        let address = start_web(socket, None);
 
         let mut held = Vec::new();
         for _ in 0..MAX_LISTENERS {
@@ -871,7 +1023,7 @@ mod tests {
     fn a_failing_unitd_is_an_event_too() {
         let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let socket = ControlSocket::try_from(format!("http://{}", free).as_str()).unwrap();
-        let address = start_web(socket);
+        let address = start_web(socket, None);
 
         let lines = read_events(address, 1);
         assert!(lines.contains(&"event: failure".to_string()), "{:?}", lines);

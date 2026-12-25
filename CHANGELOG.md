@@ -72,6 +72,9 @@ compatible, except where noted below.
 - When several unitd run, no `-s` is given and stdin and stderr are a
   terminal, unitctl lists them (pid, version, owner, sockets, container) and
   asks which one to use. Elsewhere it lists them in the error, exit code 11.
+- `unitctl panel` serves a page for the owner of the server: state,
+  applications, configuration and log, behind an access key. It only reads,
+  unless `--allow restart,processes` is given. See `docs/panel.md`.
 - `unitctl web` serves a page that draws the status of one unitd, live, on
   `127.0.0.1:7080`. It reads only `GET /status` (and passes on `GET
   /metrics`), through the status socket when unitd has one, with one request
