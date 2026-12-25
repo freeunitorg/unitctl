@@ -12,7 +12,9 @@ extern crate unit_client_rs;
 use clap::Parser;
 use std::process::ExitCode;
 
-use crate::cmd::{applications, edit, execute as execute_cmd, import, instances, listeners, mcp, save, status, web};
+use crate::cmd::{
+    applications, edit, execute as execute_cmd, import, instances, listeners, mcp, panel, save, status, web,
+};
 use crate::output_format::OutputFormat;
 use crate::unitctl::{Commands, UnitCtl};
 use crate::unitctl_error::{eprint_error, UnitctlError};
@@ -22,6 +24,7 @@ mod cmd;
 #[cfg(test)]
 mod fake_unitd;
 mod inputfile;
+mod log_digest;
 mod output_format;
 mod pick;
 mod requests;
@@ -65,6 +68,7 @@ fn run(cli: &UnitCtl) -> Result<(), UnitctlError> {
         Commands::Export { filename } => save::cmd(cli, filename),
 
         Commands::Web(args) => web::cmd(cli, args),
+        Commands::Panel(args) => panel::cmd(cli, args),
 
         Commands::Mcp(args) => mcp::cmd(cli, args),
     }

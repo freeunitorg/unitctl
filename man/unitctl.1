@@ -65,6 +65,10 @@ its subdirectories.
 Write the configuration as \fBconfig.json\fR in a tar archive, \fB\-\fR for
 stdout.  A new file is created with mode 0600.
 .TP
+.BR panel " [\fB\-\-allow\fR \fIrestart\fR,\fIprocesses\fR] [\fB\-\-log\fR \fIFILE\fR] [\fB\-\-project\fR \fIFOLDER\fR|\fIURL\fR]"
+Serve a page for the owner of the server, behind an access key, on this machine only.
+It takes the options of \fBweb\fR too.
+.TP
 .BR web " [\fB\-l\fR \fIADDRESS\fR:\fIPORT\fR] [\fB\-i\fR \fISECONDS\fR] [\fB\-\-allow\-host\fR \fINAME\fR]..."
 Serve a page that draws the status of unitd, live, by default on
 \fB127.0.0.1:7080\fR.  It reads only GET /status, from the status socket

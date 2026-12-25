@@ -73,6 +73,7 @@ Commands:
   listeners  List active listeners
   apps       List all configured Unit applications
   web        Serve a page that draws the status of unitd
+  panel      Serve a page for the owner of the server: state, configuration, log
   mcp        Serve the Model Context Protocol on stdio, for agents
   export     Export the current configuration of Unit
   help       Print this message or the help of the given subcommand(s)

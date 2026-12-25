@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FreeUnit server</title>
+<link rel="stylesheet" href="panel.css">
+<script src="engine.js" defer></script>
+<script src="advice.js" defer></script>
+<script src="panel.js" defer></script>
+</head><body>
+<header class="band"><div class="in">
+<div class="top"><nav id="nav"><b id="here" aria-current="page"></b><a id="project" hidden></a></nav><span id="live" role="status"></span></div>
+<h1 id="verdict"></h1>
+<ul class="signals" id="signals"></ul>
+</div></header>
+<main class="in">
+<p id="locked" class="notice" hidden></p>
+<section><h2 id="t-apps"></h2><div id="apps"></div></section>
+<details class="part" id="config" hidden><summary><h2 id="t-config"></h2><span id="config-short"></span></summary><div id="config-body"></div></details>
+<details class="part" id="log" hidden><summary><h2 id="t-log"></h2><span id="log-short"></span></summary><div id="log-body"></div></details>
+</main>
+<footer class="in"><p id="about"></p><p><a href="windows" id="windows"></a></p></footer>
+</body></html>
