@@ -323,7 +323,7 @@ unitctl itself always wins over a program with its name.
 $ unitctl town
 ```
 
-starts the [FreeUnit town](https://github.com/andypost/freeunit-acc/tree/deploy/town)
+starts the [FreeUnit town](https://github.com/andypost/freeunit-acc/tree/town-stable/town)
 on this machine, for somebody who has only unitctl. It checks for Python 3.9
 and git and names the command that installs them. Then it asks before it
 downloads the town with git into `~/.local/share/fu-town-code`

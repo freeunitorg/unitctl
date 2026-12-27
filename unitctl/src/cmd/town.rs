@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const REPOSITORY: &str = "https://github.com/andypost/freeunit-acc";
-const BRANCH: &str = "deploy";
+const BRANCH: &str = "town-stable";
 /// Another folder for the code of the town.
 const CODE_VARIABLE: &str = "FU_TOWN_CODE";
 /// The program of the town in its repository.
