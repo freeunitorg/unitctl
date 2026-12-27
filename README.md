@@ -301,13 +301,14 @@ or, in the JSON configuration of other clients:
 
 Each call finds unitd anew; when several run, the tools take the `pid` of one,
 and `-s` before `mcp` pins one socket. It speaks MCP 2026-07-28, where every
-request names its protocol version, and 2025-11-25 and earlier, which open
+request names its protocol version, and 2025-11-25 and 2025-06-18, which open
 with `initialize`. [docs/mcp.md](docs/mcp.md) explains the choices.
 
 ### Send arbitrary configuration payloads to Unit
 Unitctl can accept custom request payloads and query given API endpoints with them.
-The request payload must be passed in using the `-f` flag either as a filename or
-using the `-` filename to denote the use of stdin as shown in the example below.
+A request with a body takes it from the `-f` flag, either a filename or `-` for
+stdin, as in the example below. A request without one, such as
+`unitctl execute -m GET -p /config`, needs no `-f`.
 
 ```
 $ echo '{
@@ -400,9 +401,12 @@ $ unitctl export -f - > config.tar
 *Note:* This command does not support operating on multiple instances of Unit at once.
 
 ### Wait for socket to become available
-All commands can wait for unitd: with `--wait-timeout-seconds`, unitctl tries
-up to `--wait-max-tries` times, that many seconds apart, until the socket
-answers `GET /status`. Without `-s` it also waits for a unitd to be started.
+The commands that talk to a running unitd can wait for it: with
+`--wait-timeout-seconds`, unitctl tries up to `--wait-max-tries` times, that
+many seconds apart, until the socket answers `GET /status`. Without `-s` it
+also waits for a unitd to be started. `unitctl instances` does not wait, it
+lists what runs at that moment, and `unitctl mcp` does not either: it looks for
+unitd anew on each call.
 
 ```
 $ unitctl --wait-timeout-seconds=3 --wait-max-tries=4 import /opt/unit/config

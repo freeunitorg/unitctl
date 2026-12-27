@@ -81,7 +81,7 @@ compatible, except where noted below.
   tools read by default (`unitd_instances`, `unitd_status`, `unitd_config`);
   with `--allow-changes` it also offers `unitd_config_set`,
   `unitd_config_delete` and `unitd_app_restart`. It speaks MCP 2026-07-28 and
-  the `initialize`-based revisions up to 2025-11-25. See docs/mcp.md.
+  the `initialize`-based revisions 2025-11-25 and 2025-06-18. See docs/mcp.md.
 
 ### Removed
 - From the unit-client-rs API, as nothing used them: the `UnitStatus*`
