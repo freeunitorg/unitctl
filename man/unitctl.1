@@ -32,7 +32,7 @@ than once for the commands that read.
 .BR \-w ", " \-\-wait\-timeout\-seconds " " \fISECONDS\fR
 Wait for unitd: try up to \fB\-t\fR times, \fISECONDS\fR apart, until the
 socket answers \fBGET /status\fR.  Each try gives up after \fISECONDS\fR, at
-least one.
+least one.  \fBinstances\fR and \fBmcp\fR do not wait.
 .TP
 .BR \-t ", " \-\-wait\-max\-tries " " \fITRIES\fR
 How many tries \fB\-w\fR makes.  Default 3.  After a command, \fB\-t\fR is
