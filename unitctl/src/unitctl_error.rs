@@ -45,11 +45,15 @@ custom_error! {pub UnitctlError
         names: String } = "The configuration at {path} holds bytes that are not valid UTF-8: {members}",
     WaitTimeoutError = "Timeout waiting for unit to start has been exceeded",
     ServeError { message: String } = "{message}",
+    UnknownCommandError { usage: String, program: String } = "{usage}\nThere is no program {program} in PATH either.",
+    ExternalCommandError { message: String } = "{message}",
 }
 
 impl UnitctlError {
     pub fn exit_code(&self) -> u8 {
         match self {
+            // The status that clap gives a usage error.
+            UnitctlError::UnknownCommandError { .. } => 2,
             UnitctlError::NoUnitInstancesError => 10,
             UnitctlError::MultipleUnitInstancesError { .. } => 11,
             UnitctlError::NoSocketPathError | UnitctlError::ControlApiDisabledError { .. } => 12,

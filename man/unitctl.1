@@ -79,6 +79,11 @@ configuration and restart an application.
 .TP
 .BR execute " \fB\-m\fR \fIMETHOD\fR \fB\-p\fR \fIPATH\fR [\fB\-f\fR \fIFILE\fR]"
 Send any request to the control API.
+.TP
+\fINAME\fR [\fIARGUMENT\fR]...
+For any other \fINAME\fR: run the program \fBunitctl\-\fINAME\fR from
+\fBPATH\fR.  It gets the address given with \fB\-s\fR in
+\fBUNITCTL_CONTROL_SOCKET\fR and the path of unitctl in \fBUNITCTL\fR.
 .SH ENVIRONMENT
 .TP
 .BR VISUAL ", " EDITOR
@@ -87,7 +92,7 @@ The editor of \fBedit\fR, run through \fBsh \-c\fR.
 .B NO_COLOR
 Print JSON without colours.
 .SH "EXIT STATUS"
-0 on success; 10 no unitd found; 11 several found and none chosen; 12 no
+0 on success; 2 wrong usage, or an unknown command; 10 no unitd found; 11 several found and none chosen; 12 no
 socket found, or the control API is off (\fBunitd \-\-control none\fR); 13 the
 server or the connection failed; 14 \fB\-w\fR ran out of tries; 99 any other
 error.

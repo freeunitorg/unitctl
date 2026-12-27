@@ -304,6 +304,19 @@ and `-s` before `mcp` pins one socket. It speaks MCP 2026-07-28, where every
 request names its protocol version, and 2025-11-25 and earlier, which open
 with `initialize`. [docs/mcp.md](docs/mcp.md) explains the choices.
 
+### Add your own commands
+`unitctl NAME ...` with a NAME that unitctl does not know runs the program
+`unitctl-NAME` from `PATH` with the rest of the words, as git and cargo do.
+
+```
+$ unitctl -s unix:/run/control.unit.sock town up
+```
+
+runs `unitctl-town up`. The program gets the address after `-s` in
+`UNITCTL_CONTROL_SOCKET` (not set without `-s`; more than one is refused) and
+the path of unitctl in `UNITCTL`. `-w` and `-t` are not passed on. A command of
+unitctl itself always wins over a program with its name.
+
 ### Send arbitrary configuration payloads to Unit
 Unitctl can accept custom request payloads and query given API endpoints with them.
 The request payload must be passed in using the `-f` flag either as a filename or
