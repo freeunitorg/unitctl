@@ -316,16 +316,17 @@ impl From<&UnitdContainer> for UnitdProcess {
             })
         });
         let command = ctr.command.clone().map(|cmd| {
+            // The official images run unitd through docker-entrypoint.sh.
+            // Another image may run it directly: its flags count too.
+            let cmd = cmd
+                .strip_prefix("/usr/local/bin/docker-entrypoint.sh")
+                .map_or_else(|| format!(" {}", cmd), str::to_string);
             format!(
                 "{}{} [{}{}]",
                 "unit: main v",
                 version.unwrap_or(String::from("")),
                 ctr.container_image,
-                ctr.rewrite_socket(
-                    cmd.strip_prefix("/usr/local/bin/docker-entrypoint.sh")
-                        .unwrap_or("")
-                        .to_string()
-                )
+                ctr.rewrite_socket(cmd)
             )
         });
         UnitdProcess {
@@ -505,7 +506,8 @@ pub fn deploy_new_container(
     // that exists only locally cannot be pulled, and the create below fails
     // if the image is still missing.
     if let Err(error) = docker.create_image(image) {
-        eprintln!("> error: {}", error);
+        eprintln!("> Could not pull {}: {}", image, error);
+        eprintln!("> Using a local image of that name, if there is one");
     }
 
     // create the new unit container
@@ -585,6 +587,26 @@ mod tests {
             "unitd\t--no-daemon",
         ] {
             assert!(!is_unitd_command(command), "{:?}", command);
+        }
+    }
+
+    #[test]
+    fn a_container_keeps_its_flags_with_or_without_the_entrypoint() {
+        for command in [
+            "unitd --no-daemon --control unix:/var/run/control.unit.sock",
+            "/usr/local/bin/docker-entrypoint.sh unitd --no-daemon --control unix:/var/run/control.unit.sock",
+        ] {
+            let summary: ContainerSummary = serde_json::from_value(serde_json::json!({
+                "Image": "fu:test",
+                "Command": command,
+                "Mounts": [{"Source": "/tmp/sock", "Destination": "/var/run"}],
+            }))
+            .unwrap();
+            let process = UnitdProcess::from(&UnitdContainer::from(&summary));
+            assert_eq!(
+                process.all_cmds,
+                ["unit: main v [fu:test (docker) unitd --no-daemon --control unix:/tmp/sock/control.unit.sock]"]
+            );
         }
     }
 

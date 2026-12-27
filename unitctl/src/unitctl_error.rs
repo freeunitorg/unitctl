@@ -26,7 +26,7 @@ custom_error! {pub UnitctlError
         suggestion: String} = "Multiple unit instances found: {suggestion}",
     NoSocketPathError = "Unable to detect socket path from running instance",
     ControlApiDisabledError {
-        status_socket: String } = "The running instance has no control API (unitd --control none). Only `unitctl status` works, through its read-only status socket {status_socket}",
+        status_socket: String } = "The running instance has no control API (unitd --control none). Only its status can be read, as `unitctl status` and `unitctl web` do, through the read-only status socket {status_socket}",
     UnitClientError { source: UnitClientError } = "Unit client error: {source}",
     SerializationError { message: String } = "Serialization error: {message}",
     DeserializationError { message: String } = "Deserialization error: {message}",

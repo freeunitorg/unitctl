@@ -16,7 +16,7 @@ use crate::cmd::{applications, edit, execute as execute_cmd, import, instances, 
 use crate::output_format::OutputFormat;
 use crate::unitctl::{Commands, UnitCtl};
 use crate::unitctl_error::{eprint_error, UnitctlError};
-use unit_client_rs::unit_client::{UnitClient, UnitSerializableMap};
+use unit_client_rs::unit_client::UnitClient;
 
 mod cmd;
 #[cfg(test)]

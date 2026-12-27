@@ -216,7 +216,7 @@ impl TryInto<Vec<u8>> for &InputFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::UnitSerializableMap;
+    use unit_client_rs::unit_client::UnitSerializableMap;
 
     #[test]
     fn can_parse_file_extensions() {

@@ -208,8 +208,9 @@ impl UnitdInstance {
 
     fn version(&self) -> Option<String> {
         match self.process.cmd()?.version {
-            Some(version) => Some(version),
-            None => self.configure_options.as_ref().map(|opts| opts.version.to_string()),
+            // A container without a version label gives an empty one.
+            Some(version) if !version.is_empty() => Some(version),
+            _ => self.configure_options.as_ref().map(|opts| opts.version.to_string()),
         }
     }
 
@@ -412,6 +413,13 @@ mod tests {
             configure_options: None,
             errors: vec![],
         }
+    }
+
+    #[test]
+    fn a_version_that_is_empty_is_unknown() {
+        let instance = instance_with_title("unit: main v [fu:test (docker) unitd --no-daemon]");
+        let shown = instance.to_string();
+        assert!(shown.contains("version: [unknown]"), "{}", shown);
     }
 
     #[test]

@@ -98,8 +98,23 @@ pub(crate) fn cmd(cli: &UnitCtl, output_format: OutputFormat) -> Result<(), Unit
     };
 
     // Send edited file to Unit to overwrite current configuration
-    send_config_deserialize_response(&client, "PUT", "/config", &inputfile)
-        .and_then(|status| output_format.write_to_stdout(&status))
+    match send_config_deserialize_response(&client, "PUT", "/config", &inputfile) {
+        Ok(status) => output_format.write_to_stdout(&status),
+        Err(error) => {
+            keep_edit(temp_file);
+            Err(error)
+        }
+    }
+}
+
+/// Keeps the edited file when unitd refuses it, so the work in the editor is
+/// not lost, and says where it is.  It stays readable by its owner only, as
+/// it was made: a configuration can hold secrets.
+fn keep_edit(temp_file: tempfile::NamedTempFile) {
+    match temp_file.keep() {
+        Ok((_, path)) => eprintln!("Your edited configuration is kept in {}", path.display()),
+        Err(error) => eprintln!("Cannot keep the edited configuration: {}", error.error),
+    }
 }
 
 /// The editor command: $VISUAL, then $EDITOR, then the first editor of the

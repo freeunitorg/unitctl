@@ -174,6 +174,18 @@ compatible, except where noted below.
 - `instances new` without an image deploys
   `ghcr.io/freeunitorg/freeunit:latest-minimal`. The default was the version
   of unitctl, such as `1.37.3`, which names no image.
+- `execute` prints a reply that is not an object, such as the array of
+  `/config/routes` or the number of `/config/applications/NAME/processes`. It
+  failed with "expected a map".
+- `listeners` and `apps list` print `{}` when the configuration has none. They
+  failed with "Value doesn't exist".
+- `edit` keeps the edited file when unitd refuses it, and names it. The work
+  done in the editor was lost.
+- A container that runs unitd without `docker-entrypoint.sh` shows its flags
+  and its control socket, and a container without a version label shows its
+  version as unknown, not as empty.
+- A failed image pull in `instances new` says so, and that a local image is
+  used if there is one. It printed "error" for a run that went on.
 
 ## [1.37.3] - 2026-11-27
 

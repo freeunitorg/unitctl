@@ -347,6 +347,10 @@ shell, so a value with arguments such as `code --wait` works. Without either
 it takes the first of `sensible-editor`, `editor`, `vim`, `nano`, `nvim`,
 `vi`, `pico` and `emacs` found in `PATH`.
 
+When unitd refuses what was saved, the edited file is kept and its path is
+printed, so the work is not lost. It can be sent again with
+`unitctl execute -m PUT -p /config -f FILE` once corrected.
+
 ```
 $ unitctl edit
 [[EDITOR LOADS SHOWING CURRENT CONFIGURATION - USER EDITS AND SAVES]]
