@@ -8,4 +8,5 @@ pub(crate) mod listeners;
 pub(crate) mod mcp;
 pub(crate) mod save;
 pub(crate) mod status;
+pub(crate) mod town;
 pub(crate) mod web;

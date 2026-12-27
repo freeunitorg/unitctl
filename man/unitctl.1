@@ -80,6 +80,11 @@ configuration and restart an application.
 .BR execute " \fB\-m\fR \fIMETHOD\fR \fB\-p\fR \fIPATH\fR [\fB\-f\fR \fIFILE\fR]"
 Send any request to the control API.
 .TP
+.BR town " [\fIARGUMENT\fR]..."
+Set up and run the FreeUnit town on this machine.  Asks before it downloads
+the town into \fI~/.local/share/fu\-town\-code\fR, or the folder in
+\fBFU_TOWN_CODE\fR.  Runs \fBunitctl\-town\fR from \fBPATH\fR when there is one.
+.TP
 \fINAME\fR [\fIARGUMENT\fR]...
 For any other \fINAME\fR: run the program \fBunitctl\-\fINAME\fR from
 \fBPATH\fR.  It gets the address given with \fB\-s\fR in

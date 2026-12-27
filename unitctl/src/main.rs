@@ -13,7 +13,7 @@ use clap::Parser;
 use std::process::ExitCode;
 
 use crate::cmd::{
-    applications, edit, execute as execute_cmd, external, import, instances, listeners, mcp, save, status, web,
+    applications, edit, execute as execute_cmd, external, import, instances, listeners, mcp, save, status, town, web,
 };
 use crate::output_format::OutputFormat;
 use crate::unitctl::{Commands, UnitCtl};
@@ -69,6 +69,8 @@ fn run(cli: &UnitCtl) -> Result<(), UnitctlError> {
         Commands::Web(args) => web::cmd(cli, args),
 
         Commands::Mcp(args) => mcp::cmd(cli, args),
+
+        Commands::Town { words } => town::cmd(cli, words),
 
         Commands::External(words) => external::cmd(cli, words),
     }

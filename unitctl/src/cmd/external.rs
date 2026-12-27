@@ -59,6 +59,12 @@ fn command(words: &[OsString], sockets: &[ControlSocket]) -> Result<(Command, St
     let program = format!("unitctl-{}", name);
     let mut command = Command::new(&program);
     command.args(&words[1..]);
+    pass_on(&mut command, &program, sockets)?;
+    Ok((command, program))
+}
+
+/// What every program that extends unitctl gets in its environment.
+pub(super) fn pass_on(command: &mut Command, program: &str, sockets: &[ControlSocket]) -> Result<(), UnitctlError> {
     match sockets {
         // unitctl itself does not read the variable, so an old value in the
         // environment must not look like the choice of this call.
@@ -77,7 +83,7 @@ fn command(words: &[OsString], sockets: &[ControlSocket]) -> Result<(Command, St
     if let Ok(path) = std::env::current_exe() {
         command.env(SELF_VARIABLE, path);
     }
-    Ok((command, program))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -104,15 +110,15 @@ mod tests {
 
     #[test]
     fn an_unknown_command_becomes_a_program_with_its_own_options() {
-        let (command, program) = parsed(&["unitctl", "town", "up", "-s", "x", "--help"]).unwrap();
-        assert_eq!(program, "unitctl-town");
+        let (command, program) = parsed(&["unitctl", "plan", "up", "-s", "x", "--help"]).unwrap();
+        assert_eq!(program, "unitctl-plan");
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["up", "-s", "x", "--help"]);
         assert_eq!(variable(&command, SOCKET_VARIABLE), Some(None));
     }
 
     #[test]
     fn the_socket_before_the_command_is_passed_on() {
-        let (command, _) = parsed(&["unitctl", "-s", "unix:/run/a.sock", "town", "up"]).unwrap();
+        let (command, _) = parsed(&["unitctl", "-s", "unix:/run/a.sock", "plan", "up"]).unwrap();
         assert_eq!(
             variable(&command, SOCKET_VARIABLE),
             Some(Some(OsString::from("unix:/run/a.sock")))
@@ -121,12 +127,12 @@ mod tests {
 
     #[test]
     fn two_sockets_are_refused() {
-        assert!(parsed(&["unitctl", "-s", "unix:/a", "-s", "unix:/b", "town"]).is_err());
+        assert!(parsed(&["unitctl", "-s", "unix:/a", "-s", "unix:/b", "plan"]).is_err());
     }
 
     #[test]
     fn a_name_cannot_be_a_path() {
-        for name in ["../town", "a/b", ""] {
+        for name in ["../plan", "a/b", ""] {
             assert!(parsed(&["unitctl", name]).is_err(), "{:?}", name);
         }
     }

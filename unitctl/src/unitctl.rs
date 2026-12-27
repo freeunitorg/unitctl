@@ -160,6 +160,12 @@ pub(crate) enum Commands {
         filename: String,
     },
 
+    #[command(about = "Set up and run the FreeUnit town on this machine", disable_help_flag = true)]
+    Town {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "ARGUMENT")]
+        words: Vec<OsString>,
+    },
+
     /// `unitctl NAME ...` runs the program `unitctl-NAME`.
     #[command(external_subcommand)]
     External(Vec<OsString>),
