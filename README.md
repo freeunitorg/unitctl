@@ -327,17 +327,17 @@ starts the [FreeUnit town](https://github.com/andypost/freeunit-acc/tree/deploy/
 on this machine, for somebody who has only unitctl. It checks for Python 3.9
 and git and names the command that installs them. Then it asks before it
 downloads the town with git into `~/.local/share/fu-town-code`
-(`FU_TOWN_CODE` names another folder). The town itself then checks FreeUnit,
-asks a few questions and starts. Without a terminal nothing is downloaded: the
+(`FU_TOWN_CODE` names another folder). The town then opens the
+screen of a player in the browser. Without a terminal nothing is downloaded: the
 command to run is printed.
 
 Everything after `town` goes to the program of the town, as in
-`unitctl town status`; `unitctl town --help` lists its commands. A program
+`unitctl town site add drupal`; `unitctl town --help` lists its commands. A program
 `unitctl-town` in `PATH` is used instead of the download. To update the town:
 `git -C ~/.local/share/fu-town-code pull`.
 
-There is no unitctl for Windows itself: use the Linux one in WSL
-(`wsl --install -d Debian` in PowerShell).
+Linux is what was tried so far. macOS and Windows are the next step; there is no
+unitctl for Windows itself, only the Linux one in WSL.
 
 ### Send arbitrary configuration payloads to Unit
 Unitctl can accept custom request payloads and query given API endpoints with them.
