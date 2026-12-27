@@ -5,7 +5,7 @@
 use crate::unitctl::UnitCtl;
 use crate::unitctl_error::UnitctlError;
 use clap::CommandFactory;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -22,15 +22,27 @@ pub(crate) fn cmd(cli: &UnitCtl, words: &[OsString]) -> Result<(), UnitctlError>
     let sockets = cli.control_socket_addresses.as_deref().unwrap_or_default();
     let (mut command, program) = command(words, sockets)?;
     let error = command.exec();
-    Err(match error.kind() {
-        ErrorKind::NotFound => UnitctlError::UnknownCommandError {
+    // One folder of PATH that this user may not read turns "not found" into
+    // "permission denied", as with the Windows folders in WSL.
+    let nowhere = match error.kind() {
+        ErrorKind::NotFound => true,
+        ErrorKind::PermissionDenied => !is_in(&program, &std::env::var_os("PATH").unwrap_or_default()),
+        _ => false,
+    };
+    Err(match nowhere {
+        true => UnitctlError::UnknownCommandError {
             usage: usage_error(words),
             program,
         },
-        _ => UnitctlError::ExternalCommandError {
+        false => UnitctlError::ExternalCommandError {
             message: format!("{}: {}", program, error),
         },
     })
+}
+
+/// Whether a folder of `path` that can be read has the program, runnable or not.
+fn is_in(program: &str, path: &OsStr) -> bool {
+    std::env::split_paths(path).any(|folder| folder.join(program).is_file())
 }
 
 /// What clap says to a command it does not know, with its tip when the word
@@ -85,7 +97,6 @@ mod tests {
     use super::*;
     use crate::unitctl::Commands;
     use clap::Parser;
-    use std::ffi::OsStr;
 
     fn parsed(line: &[&str]) -> Result<(Command, String), UnitctlError> {
         let cli = UnitCtl::try_parse_from(line).unwrap();
@@ -136,6 +147,17 @@ mod tests {
         let text = usage_error(&[OsString::from("statsu")]);
         assert!(text.contains("unrecognized subcommand 'statsu'"), "{}", text);
         assert!(text.contains("'status'"), "{}", text);
+    }
+
+    #[test]
+    fn a_program_is_looked_for_in_every_folder_of_path() {
+        let folder = std::env::temp_dir().join(format!("unitctl-external-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("unitctl-plan"), "").unwrap();
+        let path = std::env::join_paths([std::path::Path::new("/nonexistent"), &folder]).unwrap();
+        let found = (is_in("unitctl-plan", &path), is_in("unitctl-other", &path));
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(found, (true, false));
     }
 
     #[test]
