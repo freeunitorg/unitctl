@@ -63,7 +63,10 @@ fn deploy(socket: &str, application: &str, application_read_only: bool, image: &
             ))
         }
         ControlSocket::UnixLocalSocket(sock_path) if !sock_path.is_dir() => {
-            return Err(refuse("user must specify a directory of UNIX socket directory"))
+            return Err(refuse(
+                "the control socket of a new container is given as an existing directory, \
+                 which is mounted at /var/run",
+            ))
         }
         ControlSocket::UnixLocalSocket(sock_path) => format!(
             "> Will mount {} to /var/run for the control socket",

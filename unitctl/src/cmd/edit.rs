@@ -79,23 +79,30 @@ pub(crate) fn cmd(cli: &UnitCtl, output_format: OutputFormat) -> Result<(), Unit
 
     // Load edited file
     let temp_file_path = temp_file.path();
-    let before_edit_mod_time = temp_file_path.metadata().ok().map(|m| m.modified().ok());
+    let before = std::fs::read(temp_file_path).map_err(|e| UnitctlError::IoError { source: e })?;
 
     // The temporary file holds what Unit returned, pretty-printed above, and
     // whatever the editor leaves in it is sent as it is.  Reading it as JSON5
     // would let a comment be written here, but it would also parse and
     // re-serialize the file, which is what this path no longer does.
     let inputfile = InputFile::FileWithFormat(temp_file_path.into(), InputFormat::Json);
-    open_editor(temp_file_path)?;
-    let after_edit_mod_time = temp_file_path.metadata().ok().map(|m| m.modified().ok());
+    let edited = open_editor(temp_file_path);
+    // The bytes and not the time of the change: an editor can keep the time.
+    let after = std::fs::read(temp_file_path).ok();
+    let unchanged = after.as_ref() == Some(&before);
+    if let Err(error) = edited {
+        // Saved, and then the editor failed: the work is not thrown away.
+        if after.is_some() && !unchanged {
+            keep_edit(temp_file);
+        }
+        return Err(error);
+    }
 
     // Check if file was modified before sending to Unit
-    if let (Some(before), Some(after)) = (before_edit_mod_time, after_edit_mod_time) {
-        if before == after {
-            eprintln!("File was not modified - no changes will be sent to Unit");
-            return Ok(());
-        }
-    };
+    if unchanged {
+        eprintln!("File was not modified - no changes will be sent to Unit");
+        return Ok(());
+    }
 
     // Send edited file to Unit to overwrite current configuration
     match send_config_deserialize_response(&client, "PUT", "/config", &inputfile) {
@@ -107,7 +114,7 @@ pub(crate) fn cmd(cli: &UnitCtl, output_format: OutputFormat) -> Result<(), Unit
     }
 }
 
-/// Keeps the edited file when unitd refuses it, so the work in the editor is
+/// Keeps the edited file when it cannot be sent, so the work in the editor is
 /// not lost, and says where it is.  It stays readable by its owner only, as
 /// it was made: a configuration can hold secrets.
 fn keep_edit(temp_file: tempfile::NamedTempFile) {

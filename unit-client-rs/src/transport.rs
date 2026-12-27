@@ -155,7 +155,7 @@ pub fn connect(control_socket: &ControlSocket, timeout: Option<Duration>) -> io:
             // http::Uri keeps the brackets of an IPv6 literal, and neither
             // the resolver nor a TLS server name takes them.
             let bare_host = host.trim_start_matches('[').trim_end_matches(']');
-            let stream = connect_tcp(bare_host, port, timeout)?;
+            let stream = connect_tcp(bare_host, port, deadline)?;
 
             match uri.scheme_str() {
                 #[cfg(feature = "tls")]
@@ -170,17 +170,25 @@ pub fn connect(control_socket: &ControlSocket, timeout: Option<Duration>) -> io:
     Ok(connection)
 }
 
-/// Connects a TCP socket.  With a timeout, each address the host resolves
-/// to is tried for at most that long, in turn, as TcpStream::connect tries
-/// them without one.
-fn connect_tcp(host: &str, port: u16, timeout: Option<Duration>) -> io::Result<TcpStream> {
-    let Some(timeout) = timeout else {
+/// Connects a TCP socket.  The addresses the host resolves to are tried in
+/// turn, as TcpStream::connect tries them.  With a deadline, each gets its
+/// share of the time left, so one that does not answer leaves time for the
+/// next.
+fn connect_tcp(host: &str, port: u16, deadline: Option<Instant>) -> io::Result<TcpStream> {
+    let Some(deadline) = deadline else {
         return TcpStream::connect((host, port));
     };
 
     let mut last_error = None;
-    for address in (host, port).to_socket_addrs()? {
-        match TcpStream::connect_timeout(&address, timeout) {
+    let addresses: Vec<_> = (host, port).to_socket_addrs()?.collect();
+    for (index, address) in addresses.iter().enumerate() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let share = left / u32::try_from(addresses.len() - index).unwrap_or(u32::MAX);
+        if share.is_zero() {
+            last_error = Some(io::Error::from(io::ErrorKind::TimedOut));
+            break;
+        }
+        match TcpStream::connect_timeout(address, share) {
             Ok(stream) => return Ok(stream),
             Err(error) => last_error = Some(error),
         }

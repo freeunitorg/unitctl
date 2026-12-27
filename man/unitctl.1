@@ -31,7 +31,7 @@ than once for the commands that read.
 .TP
 .BR \-w ", " \-\-wait\-timeout\-seconds " " \fISECONDS\fR
 Wait for unitd: try up to \fB\-t\fR times, \fISECONDS\fR apart, until the
-socket answers \fBGET /status\fR.  Each try gives up after \fISECONDS\fR, at
+socket the command uses answers \fBGET /status\fR.  Each try gives up after \fISECONDS\fR, at
 least one.  \fBinstances\fR and \fBmcp\fR do not wait.
 .TP
 .BR \-t ", " \-\-wait\-max\-tries " " \fITRIES\fR
@@ -64,12 +64,12 @@ its subdirectories.
 .TP
 .BR export " \fB\-f\fR \fIFILE\fR"
 Write the configuration as \fBconfig.json\fR in a tar archive, \fB\-\fR for
-stdout.  A new file is created with mode 0600.
+stdout.  The file is written anew with mode 0600.
 .TP
 .BR web " [\fB\-l\fR \fIADDRESS\fR:\fIPORT\fR] [\fB\-i\fR \fISECONDS\fR] [\fB\-\-allow\-host\fR \fINAME\fR]..."
 Serve a page that draws the status of unitd, live, by default on
-\fB127.0.0.1:7080\fR.  It reads only GET /status, from the status socket
-when there is one, and answers only to an IP address, \fBlocalhost\fR and
+\fB127.0.0.1:7080\fR.  It reads GET /status and passes GET /metrics on, both
+from the status socket when there is one, and answers only to an IP address, \fBlocalhost\fR and
 the names given with \fB\-\-allow\-host\fR.
 .TP
 .BR mcp " [\fB\-\-allow\-changes\fR]"

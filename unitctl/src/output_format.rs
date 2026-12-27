@@ -66,8 +66,13 @@ fn text_lines(lines: &mut String, path: &str, value: &Value) {
     match value {
         Value::Object(members) if !members.is_empty() => {
             for (name, member) in members {
-                let name = if path.is_empty() {
+                let name = if name.chars().any(char::is_control) {
+                    Value::from(name.as_str()).to_string()
+                } else {
                     name.clone()
+                };
+                let name = if path.is_empty() {
+                    name
                 } else {
                     format!("{}.{}", path, name)
                 };
@@ -98,6 +103,12 @@ mod tests {
         let mut out = Vec::new();
         format.write(&mut out, &value).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_control_character_in_a_key_does_not_reach_the_terminal() {
+        let text = written(OutputFormat::Text, serde_json::json!({ "a\nb": { "\u{1b}[2J": 1 } }));
+        assert_eq!(text, "\"a\\nb\".\"\\u001b[2J\": 1\n");
     }
 
     #[test]

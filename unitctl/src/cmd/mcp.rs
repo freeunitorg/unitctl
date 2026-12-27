@@ -474,6 +474,11 @@ impl Server {
     /// The socket of the unitd a call is about.
     fn socket(&self, pid: Option<u64>, socket_use: SocketUse) -> Result<ControlSocket, String> {
         if let Some(socket) = &self.socket {
+            // Not ignored: the call would then act on another unitd than the
+            // one it names.
+            if pid.is_some() {
+                return Err("unitctl mcp was started with -s and talks to that unitd only: leave out pid".to_string());
+            }
             return Ok(socket.clone());
         }
 
@@ -713,6 +718,17 @@ mod tests {
             .unwrap()
             .iter()
             .all(|tool| tool["annotations"]["readOnlyHint"] == true));
+    }
+
+    #[test]
+    fn a_pid_is_refused_when_the_socket_was_given() {
+        let (socket, _) = fake_unitd::start();
+        let answers = exchange(
+            &mut server(Some(socket), false),
+            &call(1, "unitd_status", json!({ "pid": 1 })),
+        );
+        assert_eq!(answers[0]["result"]["isError"], true, "{}", answers[0]);
+        assert!(answers[0].to_string().contains("leave out pid"), "{}", answers[0]);
     }
 
     #[test]

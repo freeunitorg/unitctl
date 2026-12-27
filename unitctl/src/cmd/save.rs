@@ -3,8 +3,9 @@ use crate::unitctl::UnitCtl;
 use crate::unitctl_error::ControlSocketErrorKind;
 use crate::wait;
 use crate::UnitctlError;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, stdout, ErrorKind, Write};
+use std::path::Path;
 use tar::{Builder, Header};
 use unit_client_rs::json_body;
 use unit_client_rs::unit_client::{UnitClient, UnitSerializableMap};
@@ -90,7 +91,7 @@ pub fn cmd(cli: &UnitCtl, filename: &String) -> Result<(), UnitctlError> {
     let written = if filename == "-" {
         write_tar(stdout().lock(), &current_config)
     } else {
-        create_private(filename).and_then(|file| write_tar(file, &current_config))
+        write_file(filename, &current_config)
     };
     match written {
         // "unitctl export -f - | head" closes the pipe early: not an error.
@@ -112,29 +113,69 @@ fn write_tar(output: impl Write, config: &[u8]) -> io::Result<()> {
     archive.into_inner()?.flush()
 }
 
-/// Opens the export file for writing, readable by its owner only when it
-/// is created.  A symlink in its place is refused rather than followed, so
-/// the export cannot be steered onto another file.
-fn create_private(filename: &str) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    options.open(filename).map_err(|error| {
-        #[cfg(unix)]
-        if error.raw_os_error() == Some(libc::ELOOP) {
-            return io::Error::new(error.kind(), format!("{}: is a symlink, not followed", filename));
+/// Writes the archive to `filename`.  A file that is there, or a name not yet
+/// taken, gets a new file that only its owner reads, which takes the name once
+/// it is complete.  A symlink is refused.  Anything else, such as a pipe or
+/// /dev/null, is written to as it is.
+fn write_file(filename: &str, config: &[u8]) -> io::Result<()> {
+    let path = Path::new(filename);
+    let named = |error: io::Error| io::Error::new(error.kind(), format!("{}: {}", filename, error));
+
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_symlink() => Err(named(io::Error::other("is a symlink, not followed"))),
+        Ok(metadata) if !metadata.is_file() => OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|file| write_tar(file, config))
+            .map_err(named),
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(named(error)),
+        _ => {
+            let directory = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            // tempfile makes it with mode 0600, and removes it on an error.
+            let file = tempfile::Builder::new()
+                .prefix(".unitctl-export-")
+                .tempfile_in(directory)
+                .map_err(named)?;
+            write_tar(file.as_file(), config)
+                .and_then(|()| file.as_file().sync_all())
+                .map_err(named)?;
+            file.persist(path).map_err(|error| named(error.error))?;
+            Ok(())
         }
-        io::Error::new(error.kind(), format!("{}: {}", filename, error))
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_replaces_a_readable_file_with_a_private_one() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("backup.tar");
+        std::fs::write(&path, b"old").expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        write_file(path.to_str().expect("path"), b"{}").expect("export");
+        let metadata = std::fs::metadata(&path).expect("metadata");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert!(metadata.len() > 3);
+        // The file it was written as is gone.
+        assert_eq!(std::fs::read_dir(directory.path()).expect("list").count(), 1);
+
+        let link = directory.path().join("link.tar");
+        std::os::unix::fs::symlink(&path, &link).expect("symlink");
+        let error = write_file(link.to_str().expect("path"), b"{}").expect_err("a symlink");
+        assert!(error.to_string().contains("symlink"), "{}", error);
+
+        write_file("/dev/null", b"{}").expect("a device is written to");
+        assert!(!std::fs::metadata("/dev/null").expect("metadata").is_file());
+    }
 
     #[test]
     fn a_configuration_is_pretty_printed() {

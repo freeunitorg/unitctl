@@ -257,8 +257,12 @@ fn is_unitd_command(command: &str) -> bool {
 const CONTAINER_ID_PREFIXES: [&str; 5] = ["docker-", "/docker/", "cri-containerd-", "crio-", "libpod-"];
 
 /// True if a cgroup file names a container: one of the prefixes above and
-/// then 64 ASCII letters or digits.
+/// then 64 ASCII letters or digits, or a container of LXC, which goes by a
+/// name.
 fn names_docker_container(cgroup: &str) -> bool {
+    if cgroup.contains("/lxc/") || cgroup.contains("/lxc.payload.") {
+        return true;
+    }
     CONTAINER_ID_PREFIXES.iter().any(|prefix| {
         cgroup.match_indices(prefix).any(|(start, prefix)| {
             let id = &cgroup.as_bytes()[start + prefix.len()..];
@@ -621,6 +625,11 @@ mod tests {
         assert!(!names_docker_container(&format!("docker-{}", &id[..63])));
         assert!(!names_docker_container(&format!("docker-{}-{}", &id[..32], &id[..31])));
         assert!(!names_docker_container("0::/user.slice/user-1000.slice\n"));
+        assert!(names_docker_container(
+            "0::/lxc.payload.web/system.slice/unit.service\n"
+        ));
+        assert!(names_docker_container("0::/lxc/101/ns/system.slice/unit.service\n"));
+        assert!(!names_docker_container("0::/system.slice/lxc.service\n"));
         // The cgroupfs driver, containerd under Kubernetes and Podman.
         assert!(names_docker_container(&format!("12:pids:/docker/{}\n", id)));
         assert!(names_docker_container(&format!(
