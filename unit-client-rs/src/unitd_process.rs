@@ -52,10 +52,12 @@ fn in_another_pid_namespace(pid: u32) -> bool {
         std::fs::read_link("/proc/self/ns/pid"),
         std::fs::read_link(format!("/proc/{}/ns/pid", pid)),
     ) {
-        (Ok(ours), Ok(theirs)) => ours != theirs,
-        // Reading the link of another user's process needs the right to
-        // trace it.  The cgroup file is readable by everyone.
-        _ => pid_is_dockerized(pid.into()),
+        (Ok(ours), Ok(theirs)) if ours != theirs => true,
+        // One PID namespace does not make one file system: a container can
+        // share the host's.  And reading the link of another user's process
+        // needs the right to trace it.  The cgroup file is readable by
+        // everyone, and tells nothing when unitctl is in a container itself.
+        _ => pid_is_dockerized(pid.into()) && !pid_is_dockerized(std::process::id().into()),
     }
 }
 

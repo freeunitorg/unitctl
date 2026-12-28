@@ -34,8 +34,8 @@ unitctl has its own versions, independent of FreeUnit. A release is a tag
 The workflow then builds the binaries for every target, attests them,
 creates the GitHub release with them, and publishes both crates (job
 `crates`), unit-client-rs first. A tag with a suffix, such as
-`v2.0.0-rc.1`, makes a GitHub release and publishes nothing to crates.io;
-so does a manual run of the workflow, which makes a prerelease.
+`v2.0.0-rc.1`, and a manual run of the workflow make a prerelease and
+publish nothing to crates.io.
 
 If the `crates` job fails after unit-client-rs went out, run
 `cargo publish --locked -p unitctl` by hand for the rest: a version cannot be
@@ -43,6 +43,8 @@ published twice.
 
 ## After the release
 
+- After 2.0.0, drop the sentence of `README.md` that sends to the binaries of
+  1.37.3.
 - The Homebrew tap downloads `unitctl-X.Y.Z-<target>` from the release; point
   its formula at the new version.
 - The FreeUnit documentation links to the releases page of this repository.

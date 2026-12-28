@@ -181,6 +181,38 @@ compatible, except where noted below.
 - `instances new` without an image deploys
   `ghcr.io/freeunitorg/freeunit:latest-minimal`. The default was the version
   of unitctl, such as `1.37.3`, which names no image.
+- `execute` prints a reply that is not an object, such as the array of
+  `/config/routes` or the number of `/config/applications/NAME/processes`. It
+  failed with "expected a map".
+- `listeners` and `apps list` print `{}` when the configuration has none. They
+  failed with "Value doesn't exist".
+- `edit` keeps the edited file when unitd refuses it, and names it. The work
+  done in the editor was lost.
+- A container that runs unitd without `docker-entrypoint.sh` shows its flags
+  and its control socket, and a container without a version label shows its
+  version as unknown, not as empty.
+- A failed image pull in `instances new` says so, and that a local image is
+  used if there is one. It printed "error" for a run that went on.
+- `instances new` with a socket path that is not a directory says what is
+  wanted. It asked for "a directory of UNIX socket directory".
+- `export` writes the archive to a new file that only its owner reads, and
+  puts it in place when it is complete. A file that was there kept its mode,
+  and was emptied before the archive was written.
+- `import` deletes a stored certificate or module only when unitd refuses to
+  replace it, and puts a module back when the new one is refused. It used to
+  delete them first.
+- `import` refuses two files that would be stored under one name, and stops on
+  a file or a directory it cannot read. One replaced the other, or was left
+  out without a word.
+- `edit` compares the file and not its time, and keeps an edited file when the
+  editor fails.
+- `execute -f -` with several `-s` sends standard input to each of them.
+- A unitd in an LXC container, or in a container that shares the PID namespace
+  of the host, is not listed as a unitd of the host.
+- Waiting stops at once when the socket may not be opened.
+- The timeout of a request covers all the addresses of a host name, and an
+  endless trailer of a chunked answer is refused.
+- `-t text` quotes a key that holds a control character.
 
 ## [1.37.3] - 2026-11-27
 

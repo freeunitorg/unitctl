@@ -1,14 +1,17 @@
 use super::inputfile::InputFile;
 use super::UnitClient;
-use super::UnitSerializableMap;
 use super::UnitctlError;
 use rustls_pki_types::pem;
 use rustls_pki_types::pem::SectionKind;
+use serde_json::Value;
 use std::io::BufRead;
 use std::io::Cursor;
 use std::io::ErrorKind;
 
 /// Send a configuration file to the unit server.
+///
+/// The reply is any JSON value: a part of the configuration can be an array,
+/// a number or a string, not only an object.
 ///
 /// The bytes go out as they were written.  unitctl used to parse the file
 /// into a `serde_json::Map` and re-serialize it.  That
@@ -20,7 +23,7 @@ pub fn send_config_deserialize_response(
     method: &str,
     path: &str,
     input_file: &InputFile,
-) -> Result<UnitSerializableMap, UnitctlError> {
+) -> Result<Value, UnitctlError> {
     let (mime_type, body) = input_file.to_config_body()?;
 
     upload(client, method, path, Some(&mime_type), &body)
@@ -31,7 +34,7 @@ pub fn send_empty_body_deserialize_response(
     client: &UnitClient,
     method: &str,
     path: &str,
-) -> Result<UnitSerializableMap, UnitctlError> {
+) -> Result<Value, UnitctlError> {
     send_body_deserialize_response(client, method, path, None)
 }
 
@@ -47,7 +50,7 @@ pub fn send_pem_deserialize_response(
     method: &str,
     path: &str,
     bytes: Vec<u8>,
-) -> Result<UnitSerializableMap, UnitctlError> {
+) -> Result<Value, UnitctlError> {
     upload(client, method, path, Some("application/x-pem-file"), &bytes)
 }
 
@@ -196,6 +199,16 @@ mod tests {
             Err(UnitctlError::CertificateError { message }) => message,
             other => panic!("expected a certificate error, got {:?}", other.is_ok()),
         }
+    }
+
+    /// A part of the configuration can be a string, a number or an array.
+    #[test]
+    fn a_reply_that_is_not_an_object_is_read() {
+        let (socket, _) = crate::fake_unitd::start();
+        let reply =
+            send_empty_body_deserialize_response(&UnitClient::new(socket), "GET", "/config/applications/blog/type")
+                .expect("a string reply");
+        assert_eq!(reply, Value::String("python".into()));
     }
 
     #[test]

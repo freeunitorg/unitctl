@@ -6,7 +6,9 @@ control API
 and a CLI (`unitctl`) that exposes the functionality provided by the SDK.
 
 Released binaries for Linux and macOS are on the
-[releases page](https://github.com/freeunitorg/unitctl/releases).
+[releases page](https://github.com/freeunitorg/unitctl/releases), from 2.0.0
+on. 2.0.0 is not released yet: the binaries of 1.37.3 are in the
+[FreeUnit release unitctl/1.37.3](https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.3).
 
 ## History
 
@@ -426,6 +428,10 @@ shell, so a value with arguments such as `code --wait` works. Without either
 it takes the first of `sensible-editor`, `editor`, `vim`, `nano`, `nvim`,
 `vi`, `pico` and `emacs` found in `PATH`.
 
+When unitd refuses what was saved, the edited file is kept and its path is
+printed, so the work is not lost. It can be sent again with
+`unitctl execute -m PUT -p /config -f FILE` once corrected.
+
 ```
 $ unitctl edit
 [[EDITOR LOADS SHOWING CURRENT CONFIGURATION - USER EDITS AND SAVES]]
@@ -446,9 +452,10 @@ It reads the files of the directory and of its subdirectories, not deeper,
 so an application tree with `node_modules` below it is left alone. The
 configuration is read only from the top of the directory, and only one: each
 configuration file would replace the whole configuration, so a directory with
-two is refused before anything is sent. A certificate bundle is checked for a
-certificate and a private key before the stored bundle of the same name is
-replaced.
+two is refused before anything is sent, and so are two certificates or modules
+of one name, or a file that cannot be read. A certificate bundle is checked for
+a certificate and a private key before it is sent. The stored one of the same
+name is deleted only when unitd refuses to replace it.
 
 ```
 $ unitctl import /opt/unit/config
@@ -466,7 +473,8 @@ Unit process and write it as `config.json` in a tar archive. The archive
 holds neither the stored certificate bundles nor the NJS modules.
 The output is saved as a tarball at the filename given with the `-f`
 argument. Standard out may be used with `-f -` as shown in the
-following examples.
+following examples. The file is written anew, readable by its owner only,
+because a configuration can hold secrets.
 
 ```
 $ unitctl export -f config.tar

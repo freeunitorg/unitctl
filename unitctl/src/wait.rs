@@ -132,7 +132,16 @@ fn reach(address: ControlSocket, wait: Option<Duration>) -> Result<ControlSocket
         UnitClient::new(socket.clone())
             .with_timeout(attempt_time)
             .status()
-            .map_err(|error| TryError::Again(UnitctlError::UnitClientError { source: *error }))?;
+            .map_err(|error| {
+                // Waiting does not give the right to open the socket.
+                let stop = matches!(*error, UnitClientError::SocketPermissionsError { .. });
+                let error = UnitctlError::UnitClientError { source: *error };
+                if stop {
+                    TryError::Stop(error)
+                } else {
+                    TryError::Again(error)
+                }
+            })?;
     }
     Ok(socket)
 }

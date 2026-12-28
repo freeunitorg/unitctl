@@ -33,6 +33,15 @@ pub(crate) fn cmd(
         input_file_arg = None;
     }
 
+    // Standard input can be read only once, so it is read now for all of
+    // several servers.
+    if let Some(input @ InputFile::Stdin(_)) = &input_file_arg {
+        if clients.len() > 1 {
+            let format = input.format();
+            input_file_arg = Some(InputFile::Read(input.try_into()?, format));
+        }
+    }
+
     for client in clients {
         send_and_deserialize(
             client,

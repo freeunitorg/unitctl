@@ -1,9 +1,10 @@
-use crate::inputfile::InputFile;
+use crate::inputfile::{InputFile, InputFormat};
 use crate::unitctl::UnitCtl;
 use crate::unitctl_error::UnitctlError;
 use crate::{requests, wait};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use unit_client_rs::unit_client::{encode_path_segment, UnitClient, UnitSerializableMap};
+use unit_client_rs::unit_client::{encode_path_segment, UnitClient, UnitClientError, UnitSerializableMap};
 use walkdir::WalkDir;
 
 enum UploadFormat {
@@ -109,9 +110,13 @@ fn find_uploads(directory: &Path) -> Result<Vec<Upload>, UnitctlError> {
         .max_depth(MAX_DEPTH)
         .sort_by_file_name()
         .into_iter()
-        .filter_map(Result::ok)
-        .filter(|e| !e.file_type().is_dir())
     {
+        // What cannot be read is not passed over: the import would be
+        // reported as done without it.
+        let entry = entry.map_err(|error| UnitctlError::IoError { source: error.into() })?;
+        if entry.file_type().is_dir() {
+            continue;
+        }
         let input_file = InputFile::from(entry.path());
         let Ok(format) = UploadFormat::try_from(&input_file) else {
             eprintln!("Skipping unknown file type: {}", entry.path().to_string_lossy());
@@ -146,6 +151,20 @@ fn find_uploads(directory: &Path) -> Result<Vec<Upload>, UnitctlError> {
         });
     }
 
+    let mut names = HashMap::new();
+    for upload in &uploads {
+        if matches!(upload.format, UploadFormat::Config) {
+            continue;
+        }
+        let name = upload.format.upload_path(&upload.path);
+        if let Some(other) = names.insert(name.clone(), &upload.path) {
+            return Err(UnitctlError::SeveralFilesOfOneName {
+                name,
+                paths: format!("{}, {}", other.to_string_lossy(), upload.path.to_string_lossy()),
+            });
+        }
+    }
+
     // A stable sort keeps the file name order within each group.
     uploads.sort_by_key(|upload| upload.format.order());
     Ok(uploads)
@@ -160,22 +179,21 @@ fn send(upload: &Upload, client: &UnitClient) -> Result<(), UnitctlError> {
             requests::send_config_deserialize_response(client, "PUT", upload_path.as_str(), &input_file).map(|_| ())
         }
         UploadFormat::PemBundle => (|| {
-            // Check the bundle before the stored one is deleted, so a bad
-            // file does not leave the server without a certificate.
+            // Check the bundle before anything is sent, so a bad file does
+            // not leave the server without a certificate.
             let bytes: Vec<u8> = (&input_file).try_into()?;
             requests::validate_pem(&bytes)?;
-            replace(client, upload_path.as_str())?;
-            requests::send_pem_deserialize_response(client, "PUT", upload_path.as_str(), bytes).map(|_| ())
+            store(client, upload_path.as_str(), || {
+                requests::send_pem_deserialize_response(client, "PUT", upload_path.as_str(), bytes.clone()).map(|_| ())
+            })
         })(),
         UploadFormat::Javascript => (|| {
-            replace(client, upload_path.as_str())?;
-            requests::send_body_deserialize_response::<UnitSerializableMap>(
-                client,
-                "PUT",
-                upload_path.as_str(),
-                Some(&input_file),
-            )
-            .map(|_| ())
+            // Read before anything is sent: an unreadable file must not cost
+            // the stored module.
+            let module = InputFile::Read((&input_file).try_into()?, input_file.format());
+            store(client, upload_path.as_str(), || {
+                put_module(client, upload_path.as_str(), &module)
+            })
         })(),
     };
 
@@ -191,20 +209,148 @@ fn send(upload: &Upload, client: &UnitClient) -> Result<(), UnitctlError> {
     }
 }
 
-/// A stored certificate or module cannot be overwritten, so the old one is
-/// deleted first.  Deleting one that is not there, or one that is in use, is
-/// left to the PUT that follows to report.
-fn replace(client: &UnitClient, path: &str) -> Result<(), UnitctlError> {
-    let _ = requests::send_empty_body_deserialize_response(client, "DELETE", path);
-    Ok(())
+fn put_module(client: &UnitClient, path: &str, module: &InputFile) -> Result<(), UnitctlError> {
+    requests::send_body_deserialize_response::<UnitSerializableMap>(client, "PUT", path, Some(module)).map(|_| ())
+}
+
+/// Stores a certificate or a module with `put`.  unitd may refuse a name it
+/// already holds; only then is the old one deleted, so a file it refuses for
+/// another reason leaves what is stored alone.  A module can be read back, so
+/// it is put back when the new one is refused after all.
+fn store(client: &UnitClient, path: &str, put: impl Fn() -> Result<(), UnitctlError>) -> Result<(), UnitctlError> {
+    match put() {
+        Err(error) if already_exists(&error) => {}
+        other => return other,
+    }
+
+    let old = if path.starts_with("/js_modules/") {
+        let source = requests::send_body_deserialize_response::<String>(client, "GET", path, None)?;
+        Some(InputFile::Read(source.into_bytes(), InputFormat::JavaScript))
+    } else {
+        None
+    };
+    // A refusal, such as of a certificate in use, is the error to report.
+    requests::send_empty_body_deserialize_response(client, "DELETE", path)?;
+    put().inspect_err(|_| {
+        if let Some(old) = &old {
+            if let Err(error) = put_module(client, path, old) {
+                eprintln!("The old module could not be put back at {}: {}", path, error);
+            }
+        }
+    })
+}
+
+fn already_exists(error: &UnitctlError) -> bool {
+    matches!(
+        error,
+        UnitctlError::UnitClientError {
+            source: UnitClientError::HttpResponseJsonBodyError { error, .. }
+        } if error.ends_with(" already exists.")
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc::{channel, Receiver};
+    use unit_client_rs::control_socket_address::ControlSocket;
 
     fn input(name: &str) -> InputFile {
         InputFile::from(Path::new(name))
+    }
+
+    /// Answers one connection with each of `answers`, and sends back what each
+    /// request was.
+    fn serve(answers: &'static [(&'static str, &'static str)]) -> (UnitClient, Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let (seen, requests) = channel();
+        std::thread::spawn(move || {
+            for (status, body) in answers {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                loop {
+                    let read = stream.read(&mut buf).expect("read");
+                    request.extend_from_slice(&buf[..read]);
+                    let text = String::from_utf8_lossy(&request);
+                    let Some((head, sent)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Content-Length: "))
+                        .map_or(0, |length| length.parse().expect("length"));
+                    if sent.len() >= length || read == 0 {
+                        let line = head.lines().next().unwrap_or_default().replace(" HTTP/1.1", "");
+                        let _ = seen.send(format!("{} {}", line, sent).trim_end().to_string());
+                        break;
+                    }
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    body.len(),
+                    body
+                );
+            }
+        });
+        let socket = ControlSocket::try_from(format!("127.0.0.1:{}", port)).expect("address");
+        (UnitClient::new(socket), requests)
+    }
+
+    fn put(client: &UnitClient, path: &str, body: &str) -> Result<(), UnitctlError> {
+        store(client, path, || {
+            put_module(client, path, &InputFile::Read(body.into(), InputFormat::JavaScript))
+        })
+    }
+
+    #[test]
+    fn nothing_is_deleted_when_a_file_is_refused() {
+        let (client, requests) = serve(&[("400 Bad Request", r#"{"error": "Invalid JS module."}"#)]);
+        put(&client, "/js_modules/a.js", "new").expect_err("refused");
+        assert_eq!(requests.iter().collect::<Vec<_>>(), ["PUT /js_modules/a.js new"]);
+    }
+
+    #[test]
+    fn a_module_is_put_back_when_the_new_one_is_refused() {
+        const OK: &str = r#"{"success": "Done."}"#;
+        let (client, requests) = serve(&[
+            ("400 Bad Request", r#"{"error": "JS module already exists."}"#),
+            ("200 OK", r#""old""#),
+            ("200 OK", OK),
+            ("400 Bad Request", r#"{"error": "Invalid JS module."}"#),
+            ("200 OK", OK),
+        ]);
+        put(&client, "/js_modules/a.js", "new").expect_err("refused");
+        assert_eq!(
+            requests.iter().collect::<Vec<_>>(),
+            [
+                "PUT /js_modules/a.js new",
+                "GET /js_modules/a.js",
+                "DELETE /js_modules/a.js",
+                "PUT /js_modules/a.js new",
+                "PUT /js_modules/a.js old",
+            ]
+        );
+    }
+
+    #[test]
+    fn two_files_of_one_name_and_a_file_that_cannot_be_read_stop_the_import() {
+        let directory = tempfile::tempdir().expect("directory");
+        std::fs::create_dir(directory.path().join("old")).expect("mkdir");
+        std::fs::write(directory.path().join("a.pem"), "new").expect("write");
+        std::fs::write(directory.path().join("old/a.pem"), "old").expect("write");
+        let error = find_uploads(directory.path()).err().expect("one name");
+        assert!(matches!(error, UnitctlError::SeveralFilesOfOneName { .. }), "{}", error);
+
+        std::fs::remove_file(directory.path().join("old/a.pem")).expect("remove");
+        std::os::unix::fs::symlink("nowhere", directory.path().join("old/b.pem")).expect("symlink");
+        let error = find_uploads(directory.path()).err().expect("a dangling link");
+        assert!(error.to_string().contains("b.pem"), "{}", error);
     }
 
     /// Each format this command can place has its own destination, and the

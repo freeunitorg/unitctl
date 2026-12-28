@@ -30,7 +30,7 @@ const L={
   rpsChart:'Requests per second, whole server',running:'processes running',activeReq:'active requests',
   ago:s=>`${s} s ago`,now:'now',sec:s=>`${s} s`,
   table:'The same numbers as a table',cols:['Application','Running','Busy','Idle','Starting','Active requests'],
-  note:'Waiting requests are counted as active requests minus busy processes. That holds while a process has one thread; with several threads some of the “waiting” ones already run.',
+  note:'Waiting requests are counted as active requests minus busy processes. That holds while a process handles one request at a time; with several threads, or an asynchronous application such as ASGI, some or all of the “waiting” ones already run.',
   about:(v,s)=>`unitctl ${v} web. It reads only GET /status (and passes on GET /metrics) from ${s}; nothing here can change unitd.`},
  ru:{
   title:'Окна FreeUnit',connecting:'Подключение…',
@@ -51,7 +51,7 @@ const L={
   rpsChart:'Запросы в секунду, весь сервер',running:'процессов работает',activeReq:'активных запросов',
   ago:s=>`${s} с назад`,now:'сейчас',sec:s=>`${s} с`,
   table:'Те же числа таблицей',cols:['Приложение','Работает','Занято','Свободно','Запускается','Активных запросов'],
-  note:'Ждущие запросы посчитаны так: активные запросы минус занятые процессы. Это верно, когда у процесса один поток. Если потоков несколько, часть «ждущих» на деле уже выполняется.',
+  note:'Ждущие запросы посчитаны так: активные запросы минус занятые процессы. Это верно, когда процесс обрабатывает по одному запросу. Если потоков несколько или приложение асинхронное (например, ASGI), часть «ждущих» или все они на деле уже выполняются.',
   about:(v,s)=>`unitctl ${v} web. Читает только GET /status (и передаёт GET /metrics) с ${s}; отсюда ничего в unitd изменить нельзя.`}};
 const lang=(navigator.languages||[navigator.language]).map(l=>String(l).slice(0,2)).find(l=>L[l])||'en',T=L[lang];
 document.documentElement.lang=lang;
@@ -64,7 +64,7 @@ const pack=(t,s)=>[t,num(s.connections.accepted),num(s.connections.active),num(s
 let S=[],cur=0,t0=performance.now(),socket='';
 const app=(s,k)=>{const a=Object.hasOwn(s[7],k)?s[7][k]:null;if(!a)return null;const busy=Math.max(0,a[0]-a[2]);return{run:a[0],boot:a[1],idle:a[0]-busy,busy,act:a[3],wait:Math.max(0,a[3]-busy)}};
 // a counter that went down means the router restarted: there is no rate for that step
-const rate=(i,n=1)=>{const j=Math.max(0,i-n);if(j===i)return null;const d=S[i][5]-S[j][5],t=S[i][0]-S[j][0];return d<0||t<=0?null:d/t};
+const rate=(i,n=1)=>{const j=Math.max(0,i-n);if(j===i)return null;for(let k=j+1;k<=i;k++)if(S[k][5]<S[k-1][5])return null;const t=S[i][0]-S[j][0];return t<=0?null:(S[i][5]-S[j][5])/t};
 const names=()=>{const o=[];for(const s of S)for(const k in s[7])if(!o.includes(k))o.push(k);return o};
 const color=k=>WALL[names().indexOf(k)%WALL.length];
 

@@ -367,8 +367,26 @@ impl UnitClient {
             .map_err(Box::new)
     }
 
+    /// A section of the configuration, as get_object() reads it.  unitd says a
+    /// member that is not configured does not exist: that is an empty section.
+    /// Its status socket says the same of all of /config, which it does not
+    /// serve, so the section is empty only when /config itself can be read.
+    fn get_section(&self, path: &str) -> Result<UnitSerializableMap, Box<UnitClientError>> {
+        match self.get_object(path) {
+            Err(error) if is_missing_value(&error) => match self.get_object("/config") {
+                Ok(_) => Ok(UnitSerializableMap::new()),
+                Err(_) => Err(error),
+            },
+            other => other,
+        }
+    }
+
     pub fn listeners(&self) -> Result<UnitSerializableMap, Box<UnitClientError>> {
-        self.get_object("/config/listeners")
+        self.get_section("/config/listeners")
+    }
+
+    pub fn applications(&self) -> Result<UnitSerializableMap, Box<UnitClientError>> {
+        self.get_section("/config/applications")
     }
 
     pub fn status(&self) -> Result<UnitSerializableMap, Box<UnitClientError>> {
@@ -382,6 +400,16 @@ impl UnitClient {
     pub fn is_running(&self) -> bool {
         self.status().is_ok()
     }
+}
+
+/// unitd's 404 for a member that is not there.  Only its own words count: a
+/// 404 from a proxy or another server is still an error.
+fn is_missing_value(error: &UnitClientError) -> bool {
+    matches!(
+        error,
+        UnitClientError::HttpResponseJsonBodyError { status, error, .. }
+            if *status == http::StatusCode::NOT_FOUND && error == "Value doesn't exist."
+    )
 }
 
 /// A JSON object as it travels between unitctl and the control API.
@@ -660,6 +688,49 @@ mod tests {
             .expect_err("a 413");
         let text = error.to_string();
         assert!(text.contains("413"), "{}", text);
+    }
+
+    /// Serves one connection for each answer, in order, and returns the
+    /// address.
+    fn serve(answers: &'static [(&'static str, &'static str)]) -> ControlSocket {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        std::thread::spawn(move || {
+            for (status, body) in answers {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    body.len(),
+                    body
+                );
+            }
+        });
+        ControlSocket::try_from(format!("127.0.0.1:{}", port)).expect("address")
+    }
+
+    #[test]
+    fn a_section_that_is_not_configured_is_empty() {
+        const MISSING: &str = r#"{"error": "Value doesn't exist."}"#;
+
+        let socket = serve(&[("404 Not Found", MISSING), ("200 OK", "{}")]);
+        assert!(UnitClient::new(socket).listeners().expect("empty").is_empty());
+
+        // The status socket of unitd says the same of /config itself, so
+        // there it is an error, not an empty list.
+        let socket = serve(&[("404 Not Found", MISSING), ("404 Not Found", MISSING)]);
+        let error = UnitClient::new(socket).applications().expect_err("no /config");
+        assert!(error.to_string().contains("/config/applications"), "{}", error);
+
+        // Another server's 404 is not unitd's.
+        let socket = serve(&[("404 Not Found", r#"{"error": "Not here."}"#)]);
+        UnitClient::new(socket).listeners().expect_err("not unitd");
     }
 
     #[test]

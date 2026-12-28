@@ -394,7 +394,13 @@ impl<R: Read> Read for Body<R> {
                     let size = self.read_chunk_size()?;
                     if size == 0 {
                         // The trailer section ends with an empty line.
-                        while !self.read_line()?.is_empty() {}
+                        let mut lines = 0;
+                        while !self.read_line()?.is_empty() {
+                            lines += 1;
+                            if lines > MAX_HEADERS {
+                                return Err(invalid_data("too many trailer fields".to_string()));
+                            }
+                        }
                         self.state = State::Done;
                     } else {
                         self.state = State::ChunkData { remaining: size };
@@ -502,6 +508,16 @@ mod tests {
     fn reads_a_body_to_the_end_of_the_connection() {
         let (_, body) = response(b"HTTP/1.1 200 OK\r\n\r\nall of it", "GET").unwrap();
         assert_eq!(body, b"all of it");
+    }
+
+    #[test]
+    fn a_trailer_section_has_an_end() {
+        let bytes = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n{}\r\n",
+            "X: y\r\n".repeat(MAX_HEADERS + 1)
+        );
+        let error = response(bytes.as_bytes(), "GET").expect_err("too many trailer fields");
+        assert!(error.to_string().contains("trailer"), "{}", error);
     }
 
     #[test]

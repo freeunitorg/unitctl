@@ -26,7 +26,7 @@ custom_error! {pub UnitctlError
         suggestion: String} = "Multiple unit instances found: {suggestion}",
     NoSocketPathError = "Unable to detect socket path from running instance",
     ControlApiDisabledError {
-        status_socket: String } = "The running instance has no control API (unitd --control none). Only `unitctl status` works, through its read-only status socket {status_socket}",
+        status_socket: String } = "The running instance has no control API (unitd --control none). Only its status can be read, as `unitctl status` and `unitctl web` do, through the read-only status socket {status_socket}",
     UnitClientError { source: UnitClientError } = "Unit client error: {source}",
     SerializationError { message: String } = "Serialization error: {message}",
     DeserializationError { message: String } = "Deserialization error: {message}",
@@ -38,6 +38,7 @@ custom_error! {pub UnitctlError
     SomeImportsFailed { failed: usize, total: usize } = "{failed} of {total} imports failed",
     NothingToImport { path: String } = "Nothing to import in {path}: no .json, .pem or .js file",
     SeveralConfigurations { paths: String } = "Several configuration files, and each would replace the whole configuration: {paths}. Keep one",
+    SeveralFilesOfOneName { name: String, paths: String } = "Several files would be stored as {name}: {paths}. Keep one",
     UndecodableConfiguration {
         path: String,
         members: String,

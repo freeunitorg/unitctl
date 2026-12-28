@@ -138,6 +138,8 @@ struct Feed {
 #[derive(Default)]
 struct FeedState {
     listeners: usize,
+    /// Counts the times a page came when none listened.
+    pauses: u64,
     /// Counts the events; 0 before the first.
     sequence: u64,
     event: Arc<str>,
@@ -165,6 +167,7 @@ impl<'a> Listening<'a> {
             // pause: the poller asks unitd at once.
             if state.listeners == 0 {
                 state.taken = None;
+                state.pauses += 1;
             }
             state.listeners += 1;
         }
@@ -239,7 +242,7 @@ fn serve(listener: TcpListener, web: Arc<Web>) {
 /// the pause.
 fn poll(web: &Web) {
     loop {
-        {
+        let pauses = {
             let mut state = web.feed.lock();
             loop {
                 // Nobody listens: wait for a page.  The last answer is
@@ -261,11 +264,17 @@ fn poll(web: &Web) {
                     }
                 };
             }
-        }
+            state.pauses
+        };
 
         let event = status_event(&web.socket);
         {
             let mut state = web.feed.lock();
+            // All pages left and one came back while unitd was asked: that
+            // page gets a newer answer.
+            if state.pauses != pauses {
+                continue;
+            }
             state.sequence += 1;
             state.event = event.into();
             state.taken = Some(Instant::now());
