@@ -6,7 +6,9 @@ control API
 and a CLI (`unitctl`) that exposes the functionality provided by the SDK.
 
 Released binaries for Linux and macOS are on the
-[releases page](https://github.com/freeunitorg/unitctl/releases).
+[releases page](https://github.com/freeunitorg/unitctl/releases), from 2.0.0
+on. 2.0.0 is not released yet: the binaries of 1.37.3 are in the
+[FreeUnit release unitctl/1.37.3](https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.3).
 
 ## History
 
