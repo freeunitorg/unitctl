@@ -312,7 +312,9 @@ The listener "*:443" serves TLS now
   yet. A listener with another certificate is left alone, with an error.
 - To renew, run the same command again, from a timer once a day, or keep it
   running with `--watch`. It asks for a new certificate only when the authority
-  says it is time (RFC 9773), or with a third of the lifetime left.
+  says it is time (RFC 9773). If the authority does not say, it goes by age: a
+  third of the lifetime left, or half for a certificate that lives less than ten
+  days.
 - Every run uploads the stored certificate, so a unitd that was down during a
   renewal gets it on the next run. unitd skips one it has already. This needs
   FreeUnit 1.37.0 or later, which replaces a certificate in place.
