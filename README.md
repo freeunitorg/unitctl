@@ -77,6 +77,7 @@ Commands:
   web        Serve a page that draws the status of unitd
   mcp        Serve the Model Context Protocol on stdio, for agents
   export     Export the current configuration of Unit
+  town       Set up and run the FreeUnit town on this machine
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -305,6 +306,40 @@ Each call finds unitd anew; when several run, the tools take the `pid` of one,
 and `-s` before `mcp` pins one socket. It speaks MCP 2026-07-28, where every
 request names its protocol version, and 2025-11-25 and 2025-06-18, which open
 with `initialize`. [docs/mcp.md](docs/mcp.md) explains the choices.
+
+### Add your own commands
+`unitctl NAME ...` with a NAME that unitctl does not know runs the program
+`unitctl-NAME` from `PATH` with the rest of the words, as git and cargo do.
+
+```
+$ unitctl -s unix:/run/control.unit.sock plan show
+```
+
+runs `unitctl-plan show`. The program gets the address after `-s` in
+`UNITCTL_CONTROL_SOCKET` (not set without `-s`; more than one is refused) and
+the path of unitctl in `UNITCTL`. `-w` and `-t` are not passed on. A command of
+unitctl itself always wins over a program with its name.
+
+### Run the FreeUnit town
+```
+$ unitctl town
+```
+
+starts the [FreeUnit town](https://github.com/andypost/freeunit-acc/tree/town-stable/town)
+on this machine, for somebody who has only unitctl. It checks for Python 3.9
+and git and names the command that installs them. Then it asks before it
+downloads the town with git into `~/.local/share/fu-town-code`
+(`FU_TOWN_CODE` names another folder). The town then opens the
+screen of a player in the browser. Without a terminal nothing is downloaded: the
+command to run is printed.
+
+Everything after `town` goes to the program of the town, as in
+`unitctl town site add drupal`; `unitctl town --help` lists its commands. A program
+`unitctl-town` in `PATH` is used instead of the download. To update the town:
+`git -C ~/.local/share/fu-town-code pull`.
+
+Linux is what was tried so far. macOS and Windows are the next step; there is no
+unitctl for Windows itself, only the Linux one in WSL.
 
 ### Send arbitrary configuration payloads to Unit
 Unitctl can accept custom request payloads and query given API endpoints with them.

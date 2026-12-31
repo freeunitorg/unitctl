@@ -61,6 +61,11 @@ compatible, except where noted below.
   an "HTTP error" instead of a panic.
 
 ### Added
+- `unitctl town` sets up and runs the FreeUnit town. It checks for Python and
+  git, downloads the town after a yes, and hands over to its program.
+- `unitctl NAME ...` with a NAME that unitctl does not know runs the program
+  `unitctl-NAME` from `PATH`, as git and cargo do. It gets the address after
+  `-s` in `UNITCTL_CONTROL_SOCKET` and the path of unitctl in `UNITCTL`.
 - `status` uses the read-only status socket of a discovered unitd that was
   started with `--status ADDRESS` (FreeUnit 1.38), and waits on it. Without
   one, as on FreeUnit 1.37, it uses the control socket as before. Addresses

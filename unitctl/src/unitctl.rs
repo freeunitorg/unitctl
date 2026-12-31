@@ -3,6 +3,7 @@ extern crate clap;
 use crate::output_format::OutputFormat;
 use clap::error::ErrorKind::ValueValidation;
 use clap::{Args, Error as ClapError, Parser, Subcommand};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use unit_client_rs::control_socket_address::ControlSocket;
 
@@ -158,6 +159,16 @@ pub(crate) enum Commands {
         #[arg(required = true, short = 'f', help = "tarball filename to save configuration to")]
         filename: String,
     },
+
+    #[command(about = "Set up and run the FreeUnit town on this machine", disable_help_flag = true)]
+    Town {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "ARGUMENT")]
+        words: Vec<OsString>,
+    },
+
+    /// `unitctl NAME ...` runs the program `unitctl-NAME`.
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
 }
 
 #[derive(Debug, Args)]
