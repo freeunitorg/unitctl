@@ -153,6 +153,20 @@ pub(crate) enum Commands {
             stdio server with the command \"unitctl mcp\"."
     )]
     Mcp(McpArgs),
+    #[cfg(feature = "acme")]
+    #[command(
+        about = "Get a certificate from Let's Encrypt and keep it in unitd",
+        long_about = "Get a TLS certificate from Let's Encrypt, or another authority that speaks ACME, \
+            and upload it to unitd.\n\n\
+            Run it again to renew: a run asks for a new certificate only when the stored one is due, \
+            and uploads the stored one every time, so a unitd that was down gets it on the next run. \
+            Run it from a timer once a day, or with --watch.\n\n\
+            The authority checks each domain over HTTP on port 80. With --webroot, unitd serves the \
+            answer from a directory; with --standalone, unitctl listens on the port itself.\n\n\
+            A wildcard is checked over DNS instead. With --dns-hook, a program of yours makes the TXT \
+            records; with --dns-manual, you make them by hand, at every renewal."
+    )]
+    Acme(AcmeArgs),
     #[command(about = "Export the current configuration of Unit")]
     Export {
         #[arg(required = true, short = 'f', help = "tarball filename to save configuration to")]
@@ -231,6 +245,124 @@ pub struct McpArgs {
         help = "Also offer the tools that change unitd: set or delete a part of the configuration, restart an application"
     )]
     pub allow_changes: bool,
+}
+
+#[cfg(feature = "acme")]
+#[derive(Debug, Args)]
+#[command(group = clap::ArgGroup::new("challenge").required(true).args(["webroot", "standalone", "dns_hook", "dns_manual"]))]
+#[command(group = clap::ArgGroup::new("authority").args(["staging", "directory_url"]))]
+pub struct AcmeArgs {
+    #[arg(
+        short = 'd',
+        long = "domain",
+        value_name = "NAME",
+        required = true,
+        value_parser = crate::cmd::acme::parse_domain,
+        help = "Domain name, wildcard such as '*.example.org' or IP address of the certificate. Can be given more than once"
+    )]
+    pub domains: Vec<String>,
+
+    #[arg(
+        long = "agree-tos",
+        required = true,
+        help = "Agree to the terms of service of the certificate authority"
+    )]
+    pub agree_tos: bool,
+
+    #[arg(
+        long = "email",
+        value_name = "ADDRESS",
+        help = "Contact address for a new account at the authority"
+    )]
+    pub email: Option<String>,
+
+    #[arg(
+        long = "webroot",
+        value_name = "DIRECTORY",
+        help = "Write the answers to DIRECTORY/.well-known/acme-challenge/, which unitd serves on port 80"
+    )]
+    pub webroot: Option<PathBuf>,
+
+    #[arg(
+        long = "standalone",
+        value_name = "ADDRESS:PORT",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "[::]:80",
+        help = "Answer the authority from unitctl itself, for a server where nothing listens on port 80"
+    )]
+    pub standalone: Option<std::net::SocketAddr>,
+
+    #[arg(
+        long = "dns-hook",
+        value_name = "PROGRAM",
+        help = "Answer over DNS, which a wildcard needs: run PROGRAM present|cleanup NAME VALUE for each TXT record"
+    )]
+    pub dns_hook: Option<PathBuf>,
+
+    #[arg(
+        long = "dns-manual",
+        conflicts_with = "watch",
+        help = "Answer over DNS by hand: print the TXT records and wait for Enter. Cannot renew by itself"
+    )]
+    pub dns_manual: bool,
+
+    #[arg(
+        long = "name",
+        value_name = "NAME",
+        value_parser = crate::cmd::acme::parse_certificate_name,
+        help = "Name of the certificate in unitd [default: the first domain, with _ for the * of a wildcard]"
+    )]
+    pub name: Option<String>,
+
+    #[arg(
+        long = "listener",
+        value_name = "LISTENER",
+        help = "Turn on TLS with this certificate on a listener, such as '*:443', that has none yet"
+    )]
+    pub listener: Option<String>,
+
+    #[arg(
+        long = "staging",
+        help = "Use the staging environment of Let's Encrypt: for trials, browsers do not trust its certificates"
+    )]
+    pub staging: bool,
+
+    #[arg(
+        long = "directory-url",
+        value_name = "URL",
+        value_parser = crate::cmd::acme::parse_directory_url,
+        help = "ACME directory of another certificate authority"
+    )]
+    pub directory_url: Option<String>,
+
+    #[arg(
+        long = "profile",
+        value_name = "PROFILE",
+        help = "Certificate profile of the authority, such as shortlived"
+    )]
+    pub profile: Option<String>,
+
+    #[arg(
+        long = "state-dir",
+        value_name = "DIRECTORY",
+        default_value = "/var/lib/unitctl/acme",
+        help = "Where the account key, the certificates and their keys are kept"
+    )]
+    pub state_dir: PathBuf,
+
+    #[arg(
+        long = "force-renewal",
+        conflicts_with = "watch",
+        help = "Get a new certificate even if the stored one is not due"
+    )]
+    pub force_renewal: bool,
+
+    #[arg(
+        long = "watch",
+        help = "Stay in the foreground and renew the certificate when it is due"
+    )]
+    pub watch: bool,
 }
 
 #[derive(Debug, Args)]

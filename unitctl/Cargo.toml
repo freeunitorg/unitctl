@@ -17,9 +17,12 @@ name = "unitctl"
 path = "src/main.rs"
 
 [features]
-default = ["tls"]
+default = ["tls", "acme"]
 # "https://" control sockets.  The musl build passes --no-default-features.
 tls = ["unit-client-rs/tls"]
+# `unitctl acme`.  It needs TLS to reach the certificate authority, and
+# aws-lc-rs, which the "tls" feature builds already, for its keys.
+acme = ["tls", "dep:bytes", "dep:http", "dep:http-body-util", "dep:instant-acme", "dep:x509-parser"]
 
 [dependencies]
 clap = { version = "4.4", features = ["default", "derive", "cargo"] }
@@ -37,6 +40,17 @@ walkdir = "2.4"
 tar = "0.4.41"
 # The request head of `unitctl web`.  unit-client-rs reads answers with it.
 httparse = "1.10"
+# The ACME protocol.  Its own HTTP client is off: it brings hyper and an async
+# runtime, and unit-client-rs has a client already.
+instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs", "rcgen", "time", "x509-parser"], optional = true }
+bytes = { version = "1", optional = true }
+http = { version = "1", optional = true }
+http-body-util = { version = "0.1", default-features = false, optional = true }
+x509-parser = { version = "0.18", default-features = false, optional = true }
+
+[dev-dependencies]
+# Certificates for the tests of `unitctl acme`.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [target.'cfg(unix)'.dependencies]
 # O_NOFOLLOW for the export file.  Already in the tree through other crates.

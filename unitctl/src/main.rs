@@ -12,6 +12,8 @@ extern crate unit_client_rs;
 use clap::Parser;
 use std::process::ExitCode;
 
+#[cfg(feature = "acme")]
+use crate::cmd::acme;
 use crate::cmd::{applications, edit, execute as execute_cmd, import, instances, listeners, mcp, save, status, web};
 use crate::output_format::OutputFormat;
 use crate::unitctl::{Commands, UnitCtl};
@@ -67,5 +69,8 @@ fn run(cli: &UnitCtl) -> Result<(), UnitctlError> {
         Commands::Web(args) => web::cmd(cli, args),
 
         Commands::Mcp(args) => mcp::cmd(cli, args),
+
+        #[cfg(feature = "acme")]
+        Commands::Acme(args) => acme::cmd(cli, args),
     }
 }
