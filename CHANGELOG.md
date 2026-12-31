@@ -98,9 +98,6 @@ compatible, except where noted below.
   body from memory.
 
 ### Fixed
-- A control socket in the abstract namespace (`unix:@name`) is reached.
-  unitctl used to look for a file named `@name` and reported that the socket
-  was not found.
 - `import` no longer sends every `.json` file below the directory to
   `/config`, recursively. An application tree under the directory, such as a
   `node_modules/*/package.json`, replaced the whole configuration, and
@@ -206,6 +203,16 @@ compatible, except where noted below.
 - The timeout of a request covers all the addresses of a host name, and an
   endless trailer of a chunked answer is refused.
 - `-t text` quotes a key that holds a control character.
+
+## [1.37.4] - 2026-12-29
+
+### Fixed
+- A control socket in the abstract namespace (`unix:@name`) is reached.
+  unitctl used to look for a file named `@name` and reported that the socket
+  was not found.
+
+### Changed
+- Version bump to track the FreeUnit 1.37.4 release.
 
 ## [1.37.3] - 2026-11-27
 
@@ -329,6 +336,7 @@ compatible, except where noted below.
 See earlier versions for additional change history.
 
 [Unreleased]: https://github.com/freeunitorg/unitctl/compare/v1.37.3...HEAD
+[1.37.4]: https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.4
 [1.37.3]: https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.3
 [1.37.2]: https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.2
 [1.37.1]: https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.1
