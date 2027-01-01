@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+To be released as 2.0.0, the first release from this repository. The major
+version says that the library API of unit-client-rs changed (see Removed) and
+that unitctl no longer follows the FreeUnit version. The command line stays
+compatible, except where noted below.
+
+### Security
+- `export -f FILE` creates the file readable by its owner only (0600), and
+  the `config.json` in it too: a configuration can hold secrets, such as an
+  application's `environment`. It used to be 0644. A symlink in place of the
+  file is refused instead of followed, so the export cannot be steered onto
+  another file.
+
+- A unitd in another PID namespace, such as a root process in a container
+  run by containerd, CRI-O, Podman or Docker with the cgroupfs driver, is no
+  longer taken for the host's unitd. Only Docker with the systemd driver was
+  recognised, so such a process could receive `edit` and `execute` traffic.
+  unitctl compares the PID namespace and falls back to the cgroup file when
+  it cannot read it.
+
 ### Changed
 - unitctl moved from `tools/unitctl` in freeunitorg/freeunit to its own
   repository, freeunitorg/unitctl, with its history.  Releases are tagged
@@ -32,16 +51,168 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A transport error names its cause, for example "Connection refused (os
   error 111)" or "invalid peer certificate: UnknownIssuer". It said
   "client error (Connect)" before.
+- `import` reads the directory and its subdirectories, not deeper, and takes
+  the configuration only from the top of the directory. It refuses a
+  directory with more than one configuration file before it sends anything.
+  It sends certificates and modules before the configuration.
+- An `import` with failed files exits non-zero, with "N of M imports
+  failed". An empty directory is "Nothing to import".
 - An `execute` path that is not a valid URI path, such as one with a space, is
   an "HTTP error" instead of a panic.
+
+### Added
+- `status` uses the read-only status socket of a discovered unitd that was
+  started with `--status ADDRESS` (FreeUnit 1.38), and waits on it. Without
+  one, as on FreeUnit 1.37, it uses the control socket as before. Addresses
+  given with `-s` are used as they are.
+- `instances` shows the status socket of a unitd that has one, and the control
+  socket of a unitd started with `--control none` as "none". A command that
+  needs the control API then exits with code 12 and names the status socket,
+  instead of trying a build-time default socket that unitd did not open.
+- When several unitd run, no `-s` is given and stdin and stderr are a
+  terminal, unitctl lists them (pid, version, owner, sockets, container) and
+  asks which one to use. Elsewhere it lists them in the error, exit code 11.
+- `unitctl web` serves a page that draws the status of one unitd, live, on
+  `127.0.0.1:7080`. It reads only `GET /status` (and passes on `GET
+  /metrics`), through the status socket when unitd has one, with one request
+  per interval however many pages are open. It runs on plain threads, with no
+  async runtime, and checks the Host header against DNS rebinding.
+- `unitctl mcp` is a Model Context Protocol server on stdio for agents. Its
+  tools read by default (`unitd_instances`, `unitd_status`, `unitd_config`);
+  with `--allow-changes` it also offers `unitd_config_set`,
+  `unitd_config_delete` and `unitd_app_restart`. It speaks MCP 2026-07-28 and
+  the `initialize`-based revisions 2025-11-25 and 2025-06-18. See docs/mcp.md.
+
+### Removed
+- From the unit-client-rs API, as nothing used them: the `UnitStatus*`
+  structs, `ControlSocketScheme`, `ControlSocket::socket_scheme()` and
+  `create_uri_with_path()`, the conversions of a `ControlSocket` to and from
+  `http::Uri` and to `String` (use `to_string()`), `find_executable_path()`,
+  `UnitClientError::JsonError`, `UnitdProcess::environ` (never filled),
+  `RuntimeFlags::user()` and `group()`, and the configure-option helpers
+  `has_flag()`, `prefix_path()`, `debug_enabled()`, `openssl_enabled()`,
+  `default_user()` and `default_group()`.
+- The `unix://<hex>:0` form of a control address, a leftover of hyperlocal.
+  `unix://PATH` and `unix://@NAME` now name a path and an abstract socket.
+- The `hex`, `which` and `KnownSize` code and crates: unitctl sends every
+  body from memory.
+
+### Fixed
+- `import` no longer sends every `.json` file below the directory to
+  `/config`, recursively. An application tree under the directory, such as a
+  `node_modules/*/package.json`, replaced the whole configuration, and
+  `import` reported it as imported.
+- `import` and `execute` check a certificate bundle before the stored bundle
+  of the same name is deleted. A bad file used to leave the server without
+  that bundle.
+- `import` counted skipped and failed files as imported, and exited 0.
+- A control address with a port that is not a number from 1 to 65535, such as
+  `127.0.0.1:99999`, is refused. It used to connect to port 80. An address
+  with a path, a query or a user name is refused too: unitctl dropped them
+  without a word.
+- `-s ./control.sock` and `-s ../control.sock` are Unix sockets. They used to
+  become `http://.:80/`.
+- `--wait-timeout-seconds` bounds each try as a whole. A server that sent one
+  byte every half second held a try for as long as it liked, because the
+  timeout applied to each read.
+- A response body is read up to 64 MiB, and at most 16 interim (1xx)
+  responses are taken. An endless body took all the memory of the machine.
+- An error answer that a server sends before it has read the request body,
+  such as a 413, is shown with its status. It was "Connection reset by
+  peer".
+- `instances` shows the pids of the child processes. It showed the pid of
+  the main process once for each child, and none at all for a unitd started
+  by root, whose controller and router run as another user.
+- A unitd that ended and was not reaped yet is not an instance.
+- The executable of `/opt/unitd-1.38/sbin/unitd` is that path, not
+  `/opt/unitd`.
+- `instances` names the control socket "API control socket"; it said "unix
+  socket" for a TCP address too.
+- `edit` runs `$VISUAL`, then `$EDITOR`, through the shell, as git does: an
+  editor with arguments such as `code --wait` works, and BusyBox `vi` on
+  Alpine is no longer run as `busybox FILE` ("applet not found"). `$EDITOR`
+  used to come before `$VISUAL`, and the `which` crate is gone.
+- Every JSON document unitctl prints ends with a newline, so the answers of
+  two `-s` servers are two lines, not `}{`.
+- `-t text` prints one `path: value` line for each value, such as
+  `requests.total: 7`. It printed the Rust debug form of the document,
+  `Object {...}`.
+- An error writing the output is reported; a reader that closes the pipe
+  early, such as `head`, ends the output quietly.
+- `execute -m GET -f FILE` ignores the file as its message says. The file
+  used to be sent anyway.
+- `execute -p config` means `/config`. It failed with "HTTP error" and no
+  reason; "HTTP error" and "IO error" now name their cause.
+- `execute` shows a control character of a JS module as `?` when stdout is
+  a terminal, so a module cannot move the cursor or retitle the window.
+- `instances new` with an image named without a tag pulls its `latest` tag,
+  as `docker pull` does. It asked Docker for every tag of the repository.
+- `instances new` with an application path that is missing or not a
+  directory says so. It said "All imports failed". It names `/var/run` as
+  the mount of the socket directory; it said `/var/www`.
+- The build-time defaults of a unitd started without `--control`, `--pid`
+  and the other paths are read from `unitd --help`, which prints what
+  configure computed. unitctl used to guess `$prefix/control.unit.sock`,
+  which no FreeUnit build uses, and nothing without `--prefix`; it also took
+  `--logdir=` for `--log=` and `--statedir=` for `--state=`.
+- `--modulesdir`, `--statedir` and `--tmpdir` in the process title are read,
+  as well as their old names `--modules`, `--state` and `--tmp`.
+- `export` no longer panics when the file cannot be created, or when the
+  reader of `export -f -` closes the pipe early (that one is not an error).
+- A file name with a space or a slash in `import` is percent-encoded in the
+  certificate or module name.
+- `--wait-timeout-seconds` no longer reports a timeout when the last try
+  succeeds.
+- Without `-s`, `--wait-timeout-seconds` also waits for a unitd to start.
+  It used to give up at once with "No running unit instances found".
+- `--wait` no longer waits forever for a controller that accepts the
+  connection and does not answer. An attempt gives up when the controller
+  stays silent for the `--wait-timeout-seconds` value, at least 1 second.
+- `instances new` without an image deploys
+  `ghcr.io/freeunitorg/freeunit:latest-minimal`. The default was the version
+  of unitctl, such as `1.37.3`, which names no image.
+- `execute` prints a reply that is not an object, such as the array of
+  `/config/routes` or the number of `/config/applications/NAME/processes`. It
+  failed with "expected a map".
+- `listeners` and `apps list` print `{}` when the configuration has none. They
+  failed with "Value doesn't exist".
+- `edit` keeps the edited file when unitd refuses it, and names it. The work
+  done in the editor was lost.
+- A container that runs unitd without `docker-entrypoint.sh` shows its flags
+  and its control socket, and a container without a version label shows its
+  version as unknown, not as empty.
+- A failed image pull in `instances new` says so, and that a local image is
+  used if there is one. It printed "error" for a run that went on.
+- `instances new` with a socket path that is not a directory says what is
+  wanted. It asked for "a directory of UNIX socket directory".
+- `export` writes the archive to a new file that only its owner reads, and
+  puts it in place when it is complete. A file that was there kept its mode,
+  and was emptied before the archive was written.
+- `import` deletes a stored certificate or module only when unitd refuses to
+  replace it, and puts a module back when the new one is refused. It used to
+  delete them first.
+- `import` refuses two files that would be stored under one name, and stops on
+  a file or a directory it cannot read. One replaced the other, or was left
+  out without a word.
+- `edit` compares the file and not its time, and keeps an edited file when the
+  editor fails.
+- `execute -f -` with several `-s` sends standard input to each of them.
+- A unitd in an LXC container, or in a container that shares the PID namespace
+  of the host, is not listed as a unitd of the host.
+- Waiting stops at once when the socket may not be opened.
+- The timeout of a request covers all the addresses of a host name, and an
+  endless trailer of a chunked answer is refused.
+- `-t text` quotes a key that holds a control character.
+
+## [1.37.4] - 2026-12-29
 
 ### Fixed
 - A control socket in the abstract namespace (`unix:@name`) is reached.
   unitctl used to look for a file named `@name` and reported that the socket
   was not found.
-- `--wait` no longer waits forever for a controller that accepts the
-  connection and does not answer. An attempt gives up when the controller
-  stays silent for the `--wait-timeout-seconds` value, at least 1 second.
+
+### Changed
+- Version bump to track the FreeUnit 1.37.4 release.
 
 ## [1.37.3] - 2026-11-27
 
@@ -165,6 +336,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 See earlier versions for additional change history.
 
 [Unreleased]: https://github.com/freeunitorg/unitctl/compare/v1.37.3...HEAD
+[1.37.4]: https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.4
 [1.37.3]: https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.3
 [1.37.2]: https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.2
 [1.37.1]: https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.1

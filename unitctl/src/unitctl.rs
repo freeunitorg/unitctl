@@ -6,6 +6,13 @@ use clap::{Args, Error as ClapError, Parser, Subcommand};
 use std::path::PathBuf;
 use unit_client_rs::control_socket_address::ControlSocket;
 
+/// The image "instances new" deploys when none is named: the smallest
+/// FreeUnit image, which has unitd and no language module.  The FreeUnit
+/// release workflow publishes "latest-<variant>" for every variant, on
+/// GHCR and on Docker Hub.  It is not tied to the version of unitctl,
+/// which has its own releases.
+pub(crate) const DEFAULT_IMAGE: &str = "ghcr.io/freeunitorg/freeunit:latest-minimal";
+
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about)]
 pub(crate) struct UnitCtl {
@@ -21,7 +28,6 @@ pub(crate) struct UnitCtl {
 
     #[arg(
         required = false,
-        default_missing_value = "1",
         value_parser = parse_u8,
         short = 'w',
         long = "wait-timeout-seconds",
@@ -130,6 +136,23 @@ pub(crate) enum Commands {
     #[command(about = "List all configured Unit applications")]
     Apps(ApplicationArgs),
 
+    #[command(
+        about = "Serve a page that draws the status of unitd",
+        long_about = "Serve a page that draws the status of unitd, live.\n\n\
+            It reads GET /status, from the read-only status socket when unitd has one \
+            (unitd --status), else from the control socket, and changes nothing. \
+            It listens on 127.0.0.1 unless told otherwise, and answers only to an IP \
+            address, localhost and the names given with --allow-host."
+    )]
+    Web(WebArgs),
+    #[command(
+        about = "Serve the Model Context Protocol on stdio, for agents",
+        long_about = "Serve the Model Context Protocol on stdin and stdout, so that an agent can read \
+            the state of unitd: the running instances, their status and their configuration.\n\n\
+            The tools only read, unless --allow-changes is given. Add it to an MCP client as a \
+            stdio server with the command \"unitctl mcp\"."
+    )]
+    Mcp(McpArgs),
     #[command(about = "Export the current configuration of Unit")]
     Export {
         #[arg(required = true, short = 'f', help = "tarball filename to save configuration to")]
@@ -167,12 +190,47 @@ pub enum InstanceCommands {
         #[arg(help = "Mount application directory as read only", short = 'r', long = "read-only")]
         application_read_only: bool,
 
-        #[arg(
-            help = "Unitd Image to deploy",
-            default_value = env!("CARGO_PKG_VERSION"),
-        )]
+        #[arg(help = "Unitd image to deploy", default_value = DEFAULT_IMAGE)]
         image: String,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct WebArgs {
+    #[arg(
+        short = 'l',
+        long = "listen",
+        value_name = "ADDRESS:PORT",
+        default_value = "127.0.0.1:7080",
+        value_parser = crate::cmd::web::parse_listen_address,
+        help = "Where the page is served; port 0 picks a free one"
+    )]
+    pub listen: std::net::SocketAddr,
+    #[arg(
+        short = 'i',
+        long = "interval",
+        value_name = "SECONDS",
+        default_value = "2",
+        value_parser = clap::value_parser!(u8).range(1..=60),
+        help = "How often unitd is asked while a page is open"
+    )]
+    pub interval_seconds: u8,
+    #[arg(
+        long = "allow-host",
+        value_name = "NAME",
+        value_parser = crate::cmd::web::parse_host_name,
+        help = "Another host name the page may be opened by, such as the name of a proxy in front of it. Can be given more than once"
+    )]
+    pub allow_hosts: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    #[arg(
+        long = "allow-changes",
+        help = "Also offer the tools that change unitd: set or delete a part of the configuration, restart an application"
+    )]
+    pub allow_changes: bool,
 }
 
 #[derive(Debug, Args)]
@@ -219,4 +277,36 @@ fn parse_http_method(s: &str) -> Result<String, ClapError> {
 fn parse_u8(s: &str) -> Result<u8, ClapError> {
     s.parse::<u8>()
         .map_err(|e| ClapError::raw(ValueValidation, format!("Invalid number: {}", e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The default was the version of unitctl, "1.37.3", which names no
+    /// image: Docker read it as the repository "1.37.3" on Docker Hub.
+    #[test]
+    fn instances_new_deploys_the_minimal_freeunit_image_by_default() {
+        let cli = UnitCtl::try_parse_from(["unitctl", "instances", "new", "/tmp/unit", "/srv/app"]).unwrap();
+        match cli.command {
+            Commands::Instances(InstanceArgs {
+                command: Some(InstanceCommands::New { image, .. }),
+                ..
+            }) => assert_eq!(image, "ghcr.io/freeunitorg/freeunit:latest-minimal"),
+            other => panic!("parsed as {:?}", other),
+        }
+    }
+
+    #[test]
+    fn instances_new_takes_the_image_given() {
+        let cli =
+            UnitCtl::try_parse_from(["unitctl", "instances", "new", "/tmp/unit", "/srv/app", "my/unit:wasm"]).unwrap();
+        match cli.command {
+            Commands::Instances(InstanceArgs {
+                command: Some(InstanceCommands::New { image, .. }),
+                ..
+            }) => assert_eq!(image, "my/unit:wasm"),
+            other => panic!("parsed as {:?}", other),
+        }
+    }
 }

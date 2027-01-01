@@ -3,8 +3,9 @@ use crate::unitctl::UnitCtl;
 use crate::unitctl_error::ControlSocketErrorKind;
 use crate::wait;
 use crate::UnitctlError;
-use std::fs::File;
-use std::io::stdout;
+use std::fs::OpenOptions;
+use std::io::{self, stdout, ErrorKind, Write};
+use std::path::Path;
 use tar::{Builder, Header};
 use unit_client_rs::json_body;
 use unit_client_rs::unit_client::{UnitClient, UnitSerializableMap};
@@ -70,7 +71,7 @@ pub fn cmd(cli: &UnitCtl, filename: &String) -> Result<(), UnitctlError> {
     if cli
         .control_socket_addresses
         .as_ref()
-        .map_or(false, |addrs| addrs.len() > 1)
+        .is_some_and(|addrs| addrs.len() > 1)
     {
         return Err(UnitctlError::ControlSocketError {
             kind: ControlSocketErrorKind::General,
@@ -81,38 +82,100 @@ pub fn cmd(cli: &UnitCtl, filename: &String) -> Result<(), UnitctlError> {
     let mut control_sockets = wait::wait_for_sockets(cli)?;
     let client = UnitClient::new(control_sockets.pop().unwrap());
 
-    if !filename.ends_with(".tar") {
+    if filename != "-" && !filename.ends_with(".tar") {
         eprintln!("Warning: writing uncompressed tarball to {}", filename);
     }
 
     let current_config = prettify_or_keep(&send_empty_body_read_bytes(&client, "GET", "/config")?, "/config")?;
 
-    //let current_js_modules = send_empty_body_deserialize_response(&client, "GET", "/js_modules")
-    //    ?;
-
-    let mut conf_header = Header::new_gnu();
-    conf_header.set_size(current_config.len() as u64);
-    conf_header.set_mode(0o644);
-    conf_header.set_cksum();
-
-    // builder has a different type depending on output
-    if filename == "-" {
-        let mut ar = Builder::new(stdout());
-        ar.append_data(&mut conf_header, "config.json", current_config.as_slice())
-            .unwrap();
+    let written = if filename == "-" {
+        write_tar(stdout().lock(), &current_config)
     } else {
-        let file = File::create(filename).unwrap();
-        let mut ar = Builder::new(file);
-        ar.append_data(&mut conf_header, "config.json", current_config.as_slice())
-            .unwrap();
+        write_file(filename, &current_config)
+    };
+    match written {
+        // "unitctl export -f - | head" closes the pipe early: not an error.
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+        other => other.map_err(|source| UnitctlError::IoError { source }),
     }
+}
 
-    Ok(())
+/// The archive: one config.json.  A configuration can hold secrets, in an
+/// application's "environment" for one, so the member is 0600 like the file.
+fn write_tar(output: impl Write, config: &[u8]) -> io::Result<()> {
+    let mut header = Header::new_gnu();
+    header.set_size(config.len() as u64);
+    header.set_mode(0o600);
+    header.set_cksum();
+
+    let mut archive = Builder::new(output);
+    archive.append_data(&mut header, "config.json", config)?;
+    archive.into_inner()?.flush()
+}
+
+/// Writes the archive to `filename`.  A file that is there, or a name not yet
+/// taken, gets a new file that only its owner reads, which takes the name once
+/// it is complete.  A symlink is refused.  Anything else, such as a pipe or
+/// /dev/null, is written to as it is.
+fn write_file(filename: &str, config: &[u8]) -> io::Result<()> {
+    let path = Path::new(filename);
+    let named = |error: io::Error| io::Error::new(error.kind(), format!("{}: {}", filename, error));
+
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_symlink() => Err(named(io::Error::other("is a symlink, not followed"))),
+        Ok(metadata) if !metadata.is_file() => OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|file| write_tar(file, config))
+            .map_err(named),
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(named(error)),
+        _ => {
+            let directory = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            // tempfile makes it with mode 0600, and removes it on an error.
+            let file = tempfile::Builder::new()
+                .prefix(".unitctl-export-")
+                .tempfile_in(directory)
+                .map_err(named)?;
+            write_tar(file.as_file(), config)
+                .and_then(|()| file.as_file().sync_all())
+                .map_err(named)?;
+            file.persist(path).map_err(|error| named(error.error))?;
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_replaces_a_readable_file_with_a_private_one() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("backup.tar");
+        std::fs::write(&path, b"old").expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        write_file(path.to_str().expect("path"), b"{}").expect("export");
+        let metadata = std::fs::metadata(&path).expect("metadata");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert!(metadata.len() > 3);
+        // The file it was written as is gone.
+        assert_eq!(std::fs::read_dir(directory.path()).expect("list").count(), 1);
+
+        let link = directory.path().join("link.tar");
+        std::os::unix::fs::symlink(&path, &link).expect("symlink");
+        let error = write_file(link.to_str().expect("path"), b"{}").expect_err("a symlink");
+        assert!(error.to_string().contains("symlink"), "{}", error);
+
+        write_file("/dev/null", b"{}").expect("a device is written to");
+        assert!(!std::fs::metadata("/dev/null").expect("metadata").is_file());
+    }
 
     #[test]
     fn a_configuration_is_pretty_printed() {

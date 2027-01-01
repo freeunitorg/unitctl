@@ -1,3 +1,8 @@
+// The error enums carry the server's answer and its context.  They are
+// built on the error path of a command-line tool, where their size does not
+// matter, and boxing them would touch every constructor.
+#![allow(clippy::result_large_err)]
+
 extern crate custom_error;
 extern crate serde;
 extern crate serde_json;

@@ -1,5 +1,6 @@
 use custom_error::custom_error;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::error::Error as stdError;
 use std::io::{BufRead, BufReader, Lines};
 use std::path::{Path, PathBuf};
@@ -14,6 +15,10 @@ custom_error! {UnitdStderrParseError
 pub struct UnitdConfigureOptions {
     pub version: Cow<'static, str>,
     pub all_flags: Cow<'static, str>,
+    /// The compiled-in defaults that "unitd --help" prints, by option name
+    /// without "--": "control", "pid", "log", "modulesdir", "statedir",
+    /// "tmpdir", "user", "group".
+    pub defaults: HashMap<String, String>,
 }
 
 impl UnitdConfigureOptions {
@@ -51,6 +56,7 @@ impl UnitdConfigureOptions {
             Ok(UnitdConfigureOptions {
                 version: options_lines.0.unwrap().into(),
                 all_flags: options_lines.1.unwrap().into(),
+                defaults: HashMap::new(),
             })
         }
 
@@ -62,170 +68,175 @@ impl UnitdConfigureOptions {
             .spawn()?;
         let output = child.wait_with_output()?;
         let err = BufReader::new(&*output.stderr);
-        parse_configure_settings_from_unitd_stderr_output(&mut err.lines())
+        let mut options = parse_configure_settings_from_unitd_stderr_output(&mut err.lines())?;
+
+        // The defaults are what configure computed from all its options,
+        // so they are read from unitd, not worked out again here.  A unitd
+        // whose --help fails still has its version and flags.
+        if let Ok(help) = Command::new(program).arg("--help").stdin(Stdio::null()).output() {
+            options.defaults = parse_help_defaults(&String::from_utf8_lossy(&help.stdout));
+        }
+        Ok(options)
     }
 
-    pub fn has_flag(&self, flag_name: &str) -> bool {
-        self.all_flags
-            .split_ascii_whitespace()
-            .any(|flag| flag.starts_with(format!("--{}", flag_name).as_str()))
-    }
-
+    /// The value of a configure option such as "--prefix=/usr": the whole
+    /// name must match, so "log" does not find "--logdir=".
     pub fn get_flag_value(&self, flag_name: &str) -> Option<String> {
+        let prefix = format!("--{}=", flag_name);
         self.all_flags
             .split_ascii_whitespace()
-            .find(|flag| flag.starts_with(format!("--{}", flag_name).as_str()))
-            .and_then(|flag| {
-                let parts: Vec<&str> = flag.split('=').collect();
-                if parts.len() >= 2 {
-                    Some(parts[1].to_owned())
-                } else {
-                    None
-                }
-            })
+            .find_map(|flag| flag.strip_prefix(prefix.as_str()))
+            .map(str::to_owned)
     }
 
-    pub fn debug_enabled(&self) -> bool {
-        self.has_flag("debug")
-    }
-
-    pub fn openssl_enabled(&self) -> bool {
-        self.has_flag("openssl")
-    }
-
-    pub fn prefix_path(&self) -> Option<Box<Path>> {
-        self.get_flag_value("prefix")
-            .map(PathBuf::from)
-            .map(PathBuf::into_boxed_path)
-    }
-
-    fn join_to_prefix_path<S>(&self, sub_path: S) -> Option<Box<Path>>
-    where
-        S: Into<String>,
-    {
-        self.prefix_path()
-            .map(|path| path.join(sub_path.into()).into_boxed_path())
+    fn default_path(&self, names: &[&str]) -> Option<Box<Path>> {
+        names
+            .iter()
+            .find_map(|name| self.defaults.get(*name))
+            .map(|path| PathBuf::from(path).into_boxed_path())
     }
 
     pub fn default_control_api_socket_address(&self) -> Option<String> {
-        // If the socket address is specific configured in the configure options, we use
-        // that. Otherwise, we use the default path as assumed to be unix:$prefix/control.unit.sock.
-        match self.get_flag_value("control") {
-            Some(socket_address) => Some(socket_address),
-            None => {
-                // Give up if the unitd is compiled with unix sockets disabled
-                if self.has_flag("no-unix-sockets") {
-                    return None;
-                }
-                let socket_path = self.join_to_prefix_path("control.unit.sock");
-                socket_path.map(|path| format!("unix:{}", path.to_string_lossy()))
-            }
-        }
+        self.defaults.get("control").cloned()
     }
 
     pub fn default_pid_path(&self) -> Option<Box<Path>> {
-        match self.get_flag_value("pid") {
-            Some(pid_path) => self.join_to_prefix_path(pid_path),
-            None => self.join_to_prefix_path("unit.pid"),
-        }
+        self.default_path(&["pid"])
     }
 
     pub fn default_log_path(&self) -> Option<Box<Path>> {
-        match self.get_flag_value("log") {
-            Some(pid_path) => self.join_to_prefix_path(pid_path),
-            None => self.join_to_prefix_path("unit.log"),
-        }
+        self.default_path(&["log"])
     }
 
+    /// "--modulesdir" since NGINX Unit 1.30, "--modules" before.
     pub fn default_modules_directory(&self) -> Option<Box<Path>> {
-        match self.get_flag_value("modules") {
-            Some(modules_dir_name) => self.join_to_prefix_path(modules_dir_name),
-            None => self.join_to_prefix_path("modules"),
-        }
+        self.default_path(&["modulesdir", "modules"])
     }
 
     pub fn default_state_directory(&self) -> Option<Box<Path>> {
-        match self.get_flag_value("state") {
-            Some(state_dir_name) => self.join_to_prefix_path(state_dir_name),
-            None => self.join_to_prefix_path("state"),
-        }
+        self.default_path(&["statedir", "state"])
     }
 
     pub fn default_tmp_directory(&self) -> Option<Box<Path>> {
-        match self.get_flag_value("tmp") {
-            Some(tmp_dir_name) => self.join_to_prefix_path(tmp_dir_name),
-            None => self.join_to_prefix_path("tmp"),
+        self.default_path(&["tmpdir", "tmp"])
+    }
+}
+
+/// Reads the defaults from the output of "unitd --help": an option line
+/// "  --control ADDRESS    set address ..." and, below it, a line
+/// "                       default: \"unix:/var/run/control.unit.sock\"".
+/// See nxt_runtime_conf_read_cmd() in src/nxt_runtime.c.
+fn parse_help_defaults(help: &str) -> HashMap<String, String> {
+    let mut defaults = HashMap::new();
+    let mut option: Option<&str> = None;
+    for line in help.lines() {
+        let text = line.trim_start();
+        if let Some(rest) = text.strip_prefix("--") {
+            option = rest.split_whitespace().next();
+        } else if let (Some(name), Some(value)) = (option, text.strip_prefix("default: \"")) {
+            if let Some(value) = value.strip_suffix('"') {
+                defaults.insert(name.to_string(), value.to_string());
+            }
+            option = None;
         }
     }
-    pub fn default_user(&self) -> Option<String> {
-        self.get_flag_value("user").map(String::from)
-    }
-    pub fn default_group(&self) -> Option<String> {
-        self.get_flag_value("group").map(String::from)
-    }
+    defaults
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unitd_instance;
     use crate::unitd_instance::UNITD_PATH_ENV_KEY;
 
-    #[test]
-    fn can_detect_key() {
-        let options = UnitdConfigureOptions {
+    fn options(all_flags: &str) -> UnitdConfigureOptions {
+        UnitdConfigureOptions {
             version: Default::default(),
-            all_flags: Cow::from("--debug --openssl --prefix=/opt/unit"),
-        };
-        assert!(options.has_flag("debug"));
-        assert!(options.has_flag("openssl"));
-        assert!(options.has_flag("prefix"));
-        assert!(!options.has_flag("fobar"));
+            all_flags: Cow::from(all_flags.to_string()),
+            defaults: HashMap::new(),
+        }
     }
 
     #[test]
-    fn can_get_flag_value_by_key() {
-        let expected = "/opt/unit";
-        let options = UnitdConfigureOptions {
-            version: Default::default(),
-            all_flags: Cow::from("--debug --openssl --prefix=/opt/unit"),
-        };
-
-        let actual = options.get_flag_value("prefix");
-        assert_eq!(expected, actual.unwrap())
+    fn a_flag_value_needs_the_whole_name() {
+        let options =
+            options("--prefix=/usr --logdir=/var/log/unit --log=/var/log/unit/unit.log --statedir=/var/lib/unit");
+        assert_eq!(options.get_flag_value("prefix").as_deref(), Some("/usr"));
+        assert_eq!(options.get_flag_value("log").as_deref(), Some("/var/log/unit/unit.log"));
+        assert_eq!(options.get_flag_value("state"), None);
+        assert_eq!(options.get_flag_value("fobar"), None);
     }
 
+    /// The help text of FreeUnit 1.38 (src/nxt_runtime.c), as a default
+    /// build prints it.
+    const HELP: &str = "
+unit options:
+
+  --version            print unit version and configure options
+
+  --no-daemon          run unit in non-daemon mode
+
+  --control ADDRESS    set address of control API socket
+                       default: \"unix:/usr/local/var/run/unit/control.unit.sock\"
+
+  --control-mode MODE  set mode of the control API socket
+                       default: 0600
+
+  --control-user USER    set the owner of the control API socket
+
+  --pid FILE           set pid filename
+                       default: \"/usr/local/var/run/unit/unit.pid\"
+
+  --log FILE           set log filename
+                       default: \"/usr/local/var/log/unit/unit.log\"
+
+  --modulesdir DIR     set modules directory name
+                       default: \"/usr/local/lib/unit/modules\"
+
+  --statedir DIR       set state directory name
+                       default: \"/usr/local/var/lib/unit\"
+
+  --tmpdir DIR         set tmp directory name
+                       default: \"/tmp\"
+
+  --modules DIR        [deprecated] synonym for --modulesdir
+  --state DIR          [deprecated] synonym for --statedir
+  --tmp DIR            [deprecated] synonym for --tmpdir
+
+  --user USER          set non-privileged processes to run as specified user
+                       default: \"nobody\"
+
+  --group GROUP        set non-privileged processes to run as specified group
+                       default: user's primary group
+";
+
     #[test]
-    fn can_get_prefix_path() {
-        let expected: Box<Path> = Path::new("/opt/unit").into();
-        let options = UnitdConfigureOptions {
-            version: Default::default(),
-            all_flags: Cow::from("--debug --openssl --prefix=/opt/unit"),
-        };
-
-        let actual = options.prefix_path();
-        assert_eq!(expected, actual.unwrap())
-    }
-
-    #[test]
-    fn can_parse_complicated_configure_options() {
-        let expected: Box<Path> = Path::new("/usr").into();
-        let options = UnitdConfigureOptions {
-            version: Default::default(),
-            all_flags: Cow::from("--prefix=/usr --state=/var/lib/unit --control=unix:/var/run/control.unit.sock --pid=/var/run/unit.pid --log=/var/log/unit.log --tmp=/var/tmp --user=unit --group=unit --tests --openssl --modules=/usr/lib/unit/modules --libdir=/usr/lib/x86_64-linux-gnu --cc-opt='-g -O2 -fdebug-prefix-map=/data/builder/debuild/unit-1.28.0/pkg/deb/debuild/unit-1.28.0=. -specs=/usr/share/dpkg/no-pie-compile.specs -fstack-protector-strong -Wformat -Werror=format-security -Wp,-D_FORTIFY_SOURCE=2 -fPIC' --ld-opt='-Wl,-Bsymbolic-functions -specs=/usr/share/dpkg/no-pie-link.specs -Wl,-z,relro -Wl,-z,now -Wl,--as-needed -pie'
-"),
-        };
-
-        let actual = options.prefix_path();
-        assert_eq!(expected, actual.unwrap())
+    fn the_defaults_come_from_the_help_text() {
+        let mut options = options("");
+        options.defaults = parse_help_defaults(HELP);
+        assert_eq!(
+            options.default_control_api_socket_address().as_deref(),
+            Some("unix:/usr/local/var/run/unit/control.unit.sock")
+        );
+        assert_eq!(
+            options.default_pid_path().as_deref(),
+            Some(Path::new("/usr/local/var/run/unit/unit.pid"))
+        );
+        assert_eq!(
+            options.default_modules_directory().as_deref(),
+            Some(Path::new("/usr/local/lib/unit/modules"))
+        );
+        assert_eq!(options.default_tmp_directory().as_deref(), Some(Path::new("/tmp")));
+        assert_eq!(options.defaults.get("user").map(String::as_str), Some("nobody"));
+        // "default: 0600" is not quoted, and "user's primary group" is not a path.
+        assert_eq!(options.defaults.get("control-mode"), None);
+        assert_eq!(options.defaults.get("group"), None);
     }
 
     #[test]
     #[ignore] // run this one manually - not in CI
     fn can_run_unitd() {
-        let specific_path = std::env::var(UNITD_PATH_ENV_KEY).map_err(|error| Box::new(error) as Box<dyn stdError>);
-        let unitd_path = unitd_instance::find_executable_path(specific_path);
-        let config_options = UnitdConfigureOptions::new(&unitd_path.unwrap());
+        let unitd_path = PathBuf::from(std::env::var_os(UNITD_PATH_ENV_KEY).expect("UNITD_PATH names a unitd binary"));
+        let config_options = UnitdConfigureOptions::new(&unitd_path);
         match config_options {
             Ok(options) => {
                 println!("{:?}", options)
