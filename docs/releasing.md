@@ -44,7 +44,7 @@ published twice.
 ## After the release
 
 - After 2.0.0, drop the sentence of `README.md` that sends to the binaries of
-  1.37.3.
+  1.37.4.
 - The Homebrew tap downloads `unitctl-X.Y.Z-<target>` from the release; point
   its formula at the new version.
 - The FreeUnit documentation links to the releases page of this repository.

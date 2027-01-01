@@ -7,8 +7,8 @@ and a CLI (`unitctl`) that exposes the functionality provided by the SDK.
 
 Released binaries for Linux and macOS are on the
 [releases page](https://github.com/freeunitorg/unitctl/releases), from 2.0.0
-on. 2.0.0 is not released yet: the binaries of 1.37.3 are in the
-[FreeUnit release unitctl/1.37.3](https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.3).
+on. 2.0.0 is not released yet: the binaries of 1.37.4 are in the
+[FreeUnit release unitctl/1.37.4](https://github.com/freeunitorg/freeunit/releases/tag/unitctl/1.37.4).
 
 ## History
 
@@ -16,7 +16,7 @@ unitctl lived in `tools/unitctl` of
 [freeunitorg/freeunit](https://github.com/freeunitorg/freeunit) until FreeUnit
 1.38.  This repository carries that history: `git log` starts with
 "tools: Add unitctl CLI" (April 2024), and every commit taken from FreeUnit
-names its original in a `FreeUnit-commit:` trailer.  Releases up to 1.37.3
+names its original in a `FreeUnit-commit:` trailer.  Releases up to 1.37.4
 were published in the FreeUnit repository with `unitctl/X.Y.Z` tags; here
 they are tagged `vX.Y.Z`.
 
